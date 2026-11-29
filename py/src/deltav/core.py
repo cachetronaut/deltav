@@ -101,7 +101,9 @@ def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
         limit = budget.limits.get(dimension)
         if limit is None:
             continue
-        would_be = usage.cumulative.get(dimension, 0) + usage.reserved.get(dimension, 0) + amount
+        would_be = _total(
+            usage.cumulative.get(dimension, 0), usage.reserved.get(dimension, 0), amount
+        )
         if would_be > limit:
             return Decision(
                 ok=False,
@@ -160,7 +162,7 @@ def settle(usage: Usage, reservation: Reservation, actual: Spend) -> Usage:
     validate_settlement(reservation, actual)
     cumulative = dict(usage.cumulative)
     for dimension, amount in actual.items():
-        cumulative[dimension] = cumulative.get(dimension, 0) + amount
+        cumulative[dimension] = _total(cumulative.get(dimension, 0), amount)
     return Usage(
         cumulative=cumulative,
         concurrent=dict(usage.concurrent),
@@ -222,7 +224,7 @@ def spend_request_to_wire(req: SpendRequest) -> dict[str, Any]:
 
 def spend_request_from_wire(row: Mapping[str, Any]) -> SpendRequest:
     return SpendRequest(
-        estimate=dict(row["estimate"]),
+        estimate=whole_units(row["estimate"]),
         run_id=row.get("runId", row.get("run_id")),
         reservation_id=row.get("reservationId", row.get("reservation_id")),
     )
@@ -246,7 +248,7 @@ def reservation_from_wire(row: object) -> Reservation:
     token = row.get("token")
     return Reservation(
         id=str(row["id"]),
-        estimate=dict(row["estimate"]),
+        estimate=whole_units(row["estimate"]),
         token=None if token is None else str(token),
     )
 
@@ -335,10 +337,24 @@ def _require_units(
             raise InvalidSpendRequest(f"{label} {dimension!r} must not be negative, got {amount}")
 
 
+def whole_units(values: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: int(amount) if isinstance(amount, float) and amount.is_integer() else amount
+        for key, amount in values.items()
+    }
+
+
+def _total(*amounts: int) -> int:
+    result = sum(amounts)
+    if abs(result) > MAX_UNITS:
+        raise InvalidSpendRequest(f"Spend total {result} leaves the shared integer range")
+    return result
+
+
 def _add_delta(values: Spend, delta: Spend) -> Spend:
     out = dict(values)
     for dimension, amount in delta.items():
-        value = out.get(dimension, 0) + amount
+        value = _total(out.get(dimension, 0), amount)
         if value == 0:
             out.pop(dimension, None)
         else:

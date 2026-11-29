@@ -183,6 +183,15 @@ describe('reservation ids', () => {
     expect(findOpen(['job'], first)).toEqual(first);
   });
 
+  it('keeps totals inside the safe integer range', () => {
+    const big = { estimate: { cost: Number.MAX_SAFE_INTEGER } };
+    const usage = reserve(emptyUsage(), big);
+    expect(() => reserve(usage, { estimate: { cost: 2 } })).toThrow(InvalidSpendRequestError);
+    const leave = makeReservation({ active_agents: 0 }, 'leave');
+    const crowded = settle(emptyUsage(), leave, { active_agents: Number.MAX_SAFE_INTEGER });
+    expect(() => settle(crowded, leave, { active_agents: 2 })).toThrow(InvalidSpendRequestError);
+  });
+
   it('requires actual spend and keeps concurrency at or above zero', () => {
     const reservation = makeReservation({ active_agents: 0 }, 'leave');
     expect(() =>

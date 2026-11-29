@@ -33,6 +33,7 @@ from .core import (
     validate_release,
     validate_settlement,
     validate_spend_request,
+    whole_units,
 )
 
 LOAD = "budget.load"
@@ -207,7 +208,7 @@ def _budget_to_row(budget: Budget) -> dict[str, Any]:
 
 
 def _row_to_budget(row: Any) -> Budget:
-    return Budget(id=row["id"], layer=row["layer"], limits=dict(row["limits"]))
+    return Budget(id=row["id"], layer=row["layer"], limits=whole_units(row["limits"]))
 
 
 def _usage_to_row(usage: Usage) -> dict[str, Any]:
@@ -221,10 +222,10 @@ def _usage_to_row(usage: Usage) -> dict[str, Any]:
 
 def _row_to_usage(row: Any) -> Usage:
     return Usage(
-        cumulative=dict(row["cumulative"]),
-        concurrent=dict(row["concurrent"]),
-        peak=dict(row["peak"]),
-        reserved=dict(row["reserved"]),
+        cumulative=whole_units(row["cumulative"]),
+        concurrent=whole_units(row["concurrent"]),
+        peak=whole_units(row["peak"]),
+        reserved=whole_units(row["reserved"]),
     )
 
 

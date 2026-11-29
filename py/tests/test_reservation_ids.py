@@ -161,3 +161,31 @@ def test_amounts_beyond_the_shared_integer_range_are_rejected() -> None:
             Usage(),
             SpendRequest({"cost": 2**53}),
         )
+
+
+@pytest.mark.asyncio
+async def test_stored_whole_number_floats_still_reserve() -> None:
+    driver = create_in_memory_driver()
+    store = DriverBudgetStore(
+        driver,
+        {
+            "default": (
+                [Budget(id="budget_task", layer="task", limits=cast(Any, {"cost": 10.0}))],
+                {},
+            )
+        },
+    )
+
+    decision = await store.try_reserve("default", SpendRequest({"cost": 1}))
+
+    assert decision.ok
+
+
+def test_totals_beyond_the_shared_integer_range_are_rejected() -> None:
+    from deltav import release, reserve
+
+    big = SpendRequest({"cost": 2**53 - 1})
+    usage = reserve(Usage(), big)
+    with pytest.raises(InvalidSpendRequest):
+        reserve(usage, SpendRequest({"cost": 2}))
+    assert release(usage, Reservation("r", {"cost": 2**53 - 1})).reserved == {}

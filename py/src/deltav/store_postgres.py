@@ -30,6 +30,7 @@ from .core import (
     reservation_to_wire,
     reserve_stack,
     settle_stack,
+    whole_units,
 )
 
 TABLE = "budget_stacks"
@@ -181,7 +182,7 @@ def _budget_to_row(budget: Budget) -> Row:
 
 
 def _row_to_budget(row: Row) -> Budget:
-    return Budget(id=row["id"], layer=row["layer"], limits=dict(row["limits"]))
+    return Budget(id=row["id"], layer=row["layer"], limits=whole_units(row["limits"]))
 
 
 def _usage_to_row(usage: Usage) -> Row:
@@ -195,10 +196,10 @@ def _usage_to_row(usage: Usage) -> Row:
 
 def _row_to_usage(row: Row) -> Usage:
     return Usage(
-        cumulative=dict(row["cumulative"]),
-        concurrent=dict(row["concurrent"]),
-        peak=dict(row["peak"]),
-        reserved=dict(row["reserved"]),
+        cumulative=whole_units(row["cumulative"]),
+        concurrent=whole_units(row["concurrent"]),
+        peak=whole_units(row["peak"]),
+        reserved=whole_units(row["reserved"]),
     )
 
 

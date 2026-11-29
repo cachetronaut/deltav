@@ -42,6 +42,14 @@ function requireUnits(
   }
 }
 
+function total(...amounts: number[]): number {
+  const sum = amounts.reduce((left, right) => left + right, 0);
+  if (!Number.isSafeInteger(sum)) {
+    throw new InvalidSpendRequestError(`Spend total ${sum} leaves the safe integer range`);
+  }
+  return sum;
+}
+
 function releasesConcurrency(dimensions: readonly Dimension[]): (dimension: string) => boolean {
   return (dimension) => dimensionKind(dimension, dimensions) === 'concurrent';
 }
@@ -90,7 +98,7 @@ function setIfNonZero(target: Record<string, number>, key: string, value: number
 function addDelta(values: Readonly<Record<string, number>>, delta: Spend): Record<string, number> {
   const next: Record<string, number> = { ...values };
   for (const [dimension, amount] of Object.entries(delta)) {
-    const value = numberAt(next, dimension) + amount;
+    const value = total(numberAt(next, dimension), amount);
     if (value === 0) {
       delete next[dimension];
     } else {
@@ -207,7 +215,7 @@ export function check(
       kind === 'concurrent'
         ? numberAt(usage.concurrent, dimension)
         : numberAt(usage.cumulative, dimension);
-    const wouldBe = base + numberAt(usage.reserved, dimension) + amount;
+    const wouldBe = total(base, numberAt(usage.reserved, dimension), amount);
     if (wouldBe > limit) {
       return {
         ok: false,
@@ -258,7 +266,7 @@ export function settle(
   for (const [dimension, amount] of Object.entries(actual)) {
     const kind = dimensionKind(dimension, dimensions);
     if (kind === 'concurrent') {
-      const next = numberAt(concurrent, dimension) + amount;
+      const next = total(numberAt(concurrent, dimension), amount);
       if (next < 0) {
         throw new InvalidSpendRequestError(
           `actual spend ${JSON.stringify(dimension)} would take concurrency below zero`,
@@ -270,7 +278,7 @@ export function settle(
       }
       peak[dimension] = Math.max(numberAt(peak, dimension), next);
     } else {
-      setIfNonZero(cumulative, dimension, numberAt(cumulative, dimension) + amount);
+      setIfNonZero(cumulative, dimension, total(numberAt(cumulative, dimension), amount));
     }
   }
 
