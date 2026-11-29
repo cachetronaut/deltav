@@ -3,8 +3,9 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
+  defaultDimensions,
+  findOpen,
   findReplay,
-  holds,
   openReservation,
   type Reservation,
   releaseStack,
@@ -13,6 +14,8 @@ import {
   type SpendRequest,
   settleStack,
   type UsageMap,
+  validateSettlement,
+  validateSpendRequest,
 } from '@delta-v/core';
 import type {
   ConvexOperationDriver,
@@ -75,6 +78,7 @@ export class ConvexBudgetStore implements BudgetStore {
   }
 
   async tryReserve(stackId: string, req: SpendRequest): Promise<Decision> {
+    validateSpendRequest(req);
     return (await this.driver.call(this.operations.tryReserve, {
       stackId,
       req,
@@ -82,6 +86,7 @@ export class ConvexBudgetStore implements BudgetStore {
   }
 
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
+    validateSettlement(reservation, actual, defaultDimensions, true);
     await this.driver.call(this.operations.settle, {
       stackId,
       reservation,
@@ -90,6 +95,7 @@ export class ConvexBudgetStore implements BudgetStore {
   }
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
+    validateSettlement(reservation);
     await this.driver.call(this.operations.release, {
       stackId,
       reservation,
@@ -162,12 +168,13 @@ export function createBudgetOperations(
           actual: Spend;
         };
         const current = requireStack(state, stackId);
-        if (!holds(current.openReservations, reservation)) {
+        const held = findOpen(current.openReservations, reservation);
+        if (held === undefined) {
           return null;
         }
         state.stacks.set(stackId, {
           ...current,
-          usages: settleStack(current.stack, current.usages, reservation, actual),
+          usages: settleStack(current.stack, current.usages, held, actual),
           openReservations: current.openReservations.filter(
             (held) => openReservation(held).id !== reservation.id,
           ),
@@ -184,12 +191,13 @@ export function createBudgetOperations(
           reservation: Reservation;
         };
         const current = requireStack(state, stackId);
-        if (!holds(current.openReservations, reservation)) {
+        const held = findOpen(current.openReservations, reservation);
+        if (held === undefined) {
           return null;
         }
         state.stacks.set(stackId, {
           ...current,
-          usages: releaseStack(current.stack, current.usages, reservation),
+          usages: releaseStack(current.stack, current.usages, held),
           openReservations: current.openReservations.filter(
             (held) => openReservation(held).id !== reservation.id,
           ),

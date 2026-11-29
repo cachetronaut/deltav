@@ -111,6 +111,22 @@ export function runBudgetStoreContract(
       expect(settled.budget_task?.reserved.model_cost_usd).toBeUndefined();
       expect(settled.budget_task?.cumulative.model_cost_usd).toBe(1);
     });
+
+    it('releases the held estimate, not the one the caller sends back', async () => {
+      const store = makeStore();
+      const first = await store.tryReserve(stackId, {
+        estimate: { model_cost_usd: 1 },
+        reservationId: 'a',
+      });
+      await store.tryReserve(stackId, { estimate: { model_cost_usd: 1 }, reservationId: 'b' });
+      if (!first.ok) {
+        throw new Error('first reservation was denied');
+      }
+
+      await store.release(stackId, { ...first.reservation, estimate: { model_cost_usd: 2 } });
+      expect((await store.snapshot(stackId)).budget_task?.reserved.model_cost_usd).toBe(1);
+      expect((await store.tryReserve(stackId, { estimate: { model_cost_usd: 2 } })).ok).toBe(false);
+    });
   });
 }
 

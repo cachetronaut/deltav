@@ -11,8 +11,8 @@ from .core import (
     SpendRequest,
     UsageMap,
     check_stack,
+    find_open,
     find_replay,
-    holds,
     release_stack,
     reserve_stack,
     settle_stack,
@@ -40,25 +40,28 @@ class InMemoryBudgetStore:
             decision = check_stack(stack, usages, req)
             if decision.ok and decision.reservation is not None:
                 self._stacks[stack_id] = (stack, reserve_stack(stack, usages, req))
-                open_reservations[decision.reservation.id] = decision.reservation
+                held = decision.reservation
+                open_reservations[held.id] = Reservation(held.id, dict(held.estimate), held.token)
             return decision
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
         async with self._lock:
             open_reservations = self._open.setdefault(stack_id, {})
-            if not holds(open_reservations.values(), reservation):
+            held = find_open(open_reservations.values(), reservation)
+            if held is None:
                 return
             stack, usages = self._require(stack_id)
-            self._stacks[stack_id] = (stack, settle_stack(stack, usages, reservation, actual))
+            self._stacks[stack_id] = (stack, settle_stack(stack, usages, held, actual))
             del open_reservations[reservation.id]
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
         async with self._lock:
             open_reservations = self._open.setdefault(stack_id, {})
-            if not holds(open_reservations.values(), reservation):
+            held = find_open(open_reservations.values(), reservation)
+            if held is None:
                 return
             stack, usages = self._require(stack_id)
-            self._stacks[stack_id] = (stack, release_stack(stack, usages, reservation))
+            self._stacks[stack_id] = (stack, release_stack(stack, usages, held))
             del open_reservations[reservation.id]
 
     async def snapshot(self, stack_id: str) -> UsageMap:

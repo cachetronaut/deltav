@@ -23,8 +23,8 @@ from .core import (
     Usage,
     UsageMap,
     check_stack,
+    find_open,
     find_replay,
-    holds,
     release_stack,
     reservation_from_wire,
     reservation_to_wire,
@@ -76,13 +76,14 @@ class DriverBudgetStore:
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
         def update(state: Row) -> tuple[None, Row]:
-            if not holds(_open_reservations(state), reservation):
+            held = find_open(_open_reservations(state), reservation)
+            if held is None:
                 return None, state
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
             next_state = {
                 **state,
-                "usages": _usage_map_to_row(settle_stack(stack, usages, reservation, actual)),
+                "usages": _usage_map_to_row(settle_stack(stack, usages, held, actual)),
                 "openReservations": _without(state["openReservations"], reservation.id),
             }
             return None, next_state
@@ -91,13 +92,14 @@ class DriverBudgetStore:
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
         def update(state: Row) -> tuple[None, Row]:
-            if not holds(_open_reservations(state), reservation):
+            held = find_open(_open_reservations(state), reservation)
+            if held is None:
                 return None, state
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
             next_state = {
                 **state,
-                "usages": _usage_map_to_row(release_stack(stack, usages, reservation)),
+                "usages": _usage_map_to_row(release_stack(stack, usages, held)),
                 "openReservations": _without(state["openReservations"], reservation.id),
             }
             return None, next_state

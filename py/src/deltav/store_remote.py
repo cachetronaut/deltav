@@ -49,7 +49,7 @@ class RemoteBudgetStore:
         return decision_from_wire(body)
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
-        validate_settlement(reservation, actual)
+        validate_settlement(reservation, actual, allow_negative_actual=True)
         await self.request(
             "POST",
             "/budget/settle",

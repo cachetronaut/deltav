@@ -3,8 +3,8 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
+  findOpen,
   findReplay,
-  holds,
   openReservation,
   type Reservation,
   releaseStack,
@@ -83,14 +83,15 @@ export class DriverBudgetStore implements BudgetStore {
 
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
     await this.cas(stackId, (state) => {
-      if (!holds(state.openReservations, reservation)) {
+      const held = findOpen(state.openReservations, reservation);
+      if (held === undefined) {
         return { result: undefined, next: state };
       }
       return {
         result: undefined,
         next: {
           ...state,
-          usages: settleStack(state.stack, state.usages, reservation, actual),
+          usages: settleStack(state.stack, state.usages, held, actual),
           openReservations: state.openReservations.filter(
             (held) => openReservation(held).id !== reservation.id,
           ),
@@ -101,14 +102,15 @@ export class DriverBudgetStore implements BudgetStore {
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
     await this.cas(stackId, (state) => {
-      if (!holds(state.openReservations, reservation)) {
+      const held = findOpen(state.openReservations, reservation);
+      if (held === undefined) {
         return { result: undefined, next: state };
       }
       return {
         result: undefined,
         next: {
           ...state,
-          usages: releaseStack(state.stack, state.usages, reservation),
+          usages: releaseStack(state.stack, state.usages, held),
           openReservations: state.openReservations.filter(
             (held) => openReservation(held).id !== reservation.id,
           ),

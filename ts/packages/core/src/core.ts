@@ -103,20 +103,13 @@ function addDelta(values: Readonly<Record<string, number>>, delta: Spend): Recor
 export function makeReservation(
   estimate: Spend,
   id: ReservationId = generatedReservationId(),
-  dimensions: readonly Dimension[] = defaultDimensions,
 ): Reservation {
-  return newReservation(
-    validateSpendRequest({ estimate, reservationId: id }, dimensions),
-    estimate,
-  );
+  return newReservation(validateSpendRequest({ estimate, reservationId: id }), estimate);
 }
 
-export function validateSpendRequest(
-  req: SpendRequest,
-  dimensions: readonly Dimension[] = defaultDimensions,
-): ReservationId {
+export function validateSpendRequest(req: SpendRequest): ReservationId {
   const id = reservationIdOf(req);
-  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  requireUnits(req.estimate, 'estimate');
   return id;
 }
 
@@ -124,10 +117,15 @@ export function validateSettlement(
   reservation: Reservation,
   actual?: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
+  allowNegativeActual = false,
 ): void {
-  requireUnits(reservation.estimate, 'reservation estimate', releasesConcurrency(dimensions));
+  requireUnits(reservation.estimate, 'reservation estimate');
   if (actual !== undefined) {
-    requireUnits(actual, 'actual spend', releasesConcurrency(dimensions));
+    requireUnits(
+      actual,
+      'actual spend',
+      allowNegativeActual ? () => true : releasesConcurrency(dimensions),
+    );
   }
 }
 
@@ -138,9 +136,8 @@ export function openReservation(value: ReservationId | Reservation): Reservation
 export function findReplay(
   open: Iterable<ReservationId | Reservation>,
   req: SpendRequest,
-  dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision | undefined {
-  const id = validateSpendRequest(req, dimensions);
+  const id = validateSpendRequest(req);
   for (const value of open) {
     const held = openReservation(value);
     if (held.id !== id) {
@@ -151,25 +148,34 @@ export function findReplay(
         `Reservation ${JSON.stringify(id)} is already open with a different estimate`,
       );
     }
-    return { ok: true, reservation: held };
+    return { ok: true, reservation: copyReservation(held) };
   }
   return undefined;
 }
 
-export function holds(
+export function findOpen(
   open: Iterable<ReservationId | Reservation>,
   reservation: Reservation,
-): boolean {
+): Reservation | undefined {
   for (const value of open) {
     const held = openReservation(value);
-    if (
-      held.id === reservation.id &&
-      (held.token === undefined || held.token === reservation.token)
-    ) {
-      return true;
+    if (held.id !== reservation.id) {
+      continue;
+    }
+    if (held.token === undefined) {
+      return copyReservation(reservation);
+    }
+    if (held.token === reservation.token) {
+      return copyReservation(held);
     }
   }
-  return false;
+  return undefined;
+}
+
+export function copyReservation(reservation: Reservation): Reservation {
+  return reservation.token === undefined
+    ? { id: reservation.id, estimate: { ...reservation.estimate } }
+    : { id: reservation.id, estimate: { ...reservation.estimate }, token: reservation.token };
 }
 
 export function emptyUsage(_dimensions: readonly Dimension[] = defaultDimensions): Usage {
@@ -187,7 +193,7 @@ export function check(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
-  const id = validateSpendRequest(req, dimensions);
+  const id = validateSpendRequest(req);
   requireUnits(budget.limits, `limits of budget ${JSON.stringify(budget.id)}`);
   for (const [dimension, amount] of Object.entries(req.estimate)) {
     const limit = budget.limits[dimension];
@@ -228,12 +234,8 @@ export function check(
   return { ok: true, reservation: newReservation(id, req.estimate) };
 }
 
-export function reserve(
-  usage: Usage,
-  req: SpendRequest,
-  dimensions: readonly Dimension[] = defaultDimensions,
-): Usage {
-  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+export function reserve(usage: Usage, req: SpendRequest): Usage {
+  requireUnits(req.estimate, 'estimate');
   return {
     ...usage,
     reserved: addDelta(usage.reserved, req.estimate),
@@ -273,12 +275,8 @@ export function settle(
   };
 }
 
-export function release(
-  usage: Usage,
-  reservation: Reservation,
-  dimensions: readonly Dimension[] = defaultDimensions,
-): Usage {
-  validateSettlement(reservation, undefined, dimensions);
+export function release(usage: Usage, reservation: Reservation): Usage {
+  validateSettlement(reservation);
   return {
     ...usage,
     reserved: addDelta(usage.reserved, negate(reservation.estimate)),
@@ -291,7 +289,7 @@ export function checkStack(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
-  const id = validateSpendRequest(req, dimensions);
+  const id = validateSpendRequest(req);
   const pinned: SpendRequest = { ...req, reservationId: id };
   for (const budget of stack) {
     const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), pinned, dimensions);
@@ -303,6 +301,7 @@ export function checkStack(
 }
 
 export function reserveStack(stack: BudgetStack, usages: UsageMap, req: SpendRequest): UsageMap {
+  requireUnits(req.estimate, 'estimate');
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = reserve(next[budget.id] ?? emptyUsage(), req);
@@ -317,6 +316,7 @@ export function settleStack(
   actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): UsageMap {
+  validateSettlement(reservation, actual, dimensions);
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = settle(
@@ -334,6 +334,7 @@ export function releaseStack(
   usages: UsageMap,
   reservation: Reservation,
 ): UsageMap {
+  validateSettlement(reservation);
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = release(next[budget.id] ?? emptyUsage(), reservation);

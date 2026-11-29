@@ -2,10 +2,11 @@ export { canonicalize } from './canonical.js';
 export {
   check,
   checkStack,
+  copyReservation,
   emptyUsage,
+  findOpen,
   findReplay,
   forecast,
-  holds,
   InvalidSpendRequestError,
   makeReservation,
   openReservation,

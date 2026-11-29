@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+from typing import Any, cast
 
 import pytest
 from dockbay import InMemoryConvexOperationHost, create_in_memory_driver
@@ -12,6 +14,7 @@ from deltav import (
     DriverBudgetStore,
     InMemoryBudgetStore,
     InvalidSpendRequest,
+    Reservation,
     SpendRequest,
     create_budget_operations,
 )
@@ -71,3 +74,66 @@ async def test_a_replayed_release_leaves_a_newer_reservation_open(store: BudgetS
     usage = (await store.snapshot("default"))["budget_task"]
     assert usage.reserved == {}
     assert usage.cumulative == {"cost": 1}
+
+
+@pytest.mark.asyncio
+async def test_release_uses_the_held_estimate_not_the_callers(store: BudgetStore) -> None:
+    first = await store.try_reserve("default", SpendRequest({"cost": 4}, reservation_id="a"))
+    await store.try_reserve("default", SpendRequest({"cost": 6}, reservation_id="b"))
+    assert first.reservation is not None
+    inflated = Reservation(first.reservation.id, {"cost": 10}, first.reservation.token)
+
+    await store.release("default", inflated)
+
+    assert (await store.snapshot("default"))["budget_task"].reserved == {"cost": 6}
+    denied = await store.try_reserve("default", SpendRequest({"cost": 10}))
+    assert not denied.ok
+
+
+@pytest.mark.asyncio
+async def test_mutating_a_returned_reservation_does_not_change_the_held_one(
+    store: BudgetStore,
+) -> None:
+    request = SpendRequest({"cost": 2}, reservation_id="job")
+    first = await store.try_reserve("default", request)
+    assert first.reservation is not None
+    first.reservation.estimate["cost"] = 9
+
+    retry = await store.try_reserve("default", request)
+    assert retry.reservation is not None
+    assert retry.reservation.estimate == {"cost": 2}
+
+
+@pytest.mark.asyncio
+async def test_invalid_actual_spend_leaves_the_reservation_open_on_an_empty_stack() -> None:
+    store = InMemoryBudgetStore({"empty": ([], {})})
+    request = SpendRequest({"cost": 1}, reservation_id="job")
+    decision = await store.try_reserve("empty", request)
+    assert decision.reservation is not None
+
+    with pytest.raises(InvalidSpendRequest):
+        await store.settle("empty", decision.reservation, cast(Any, {"cost": float("nan")}))
+
+    assert await store.try_reserve("empty", request) == decision
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        lambda driver: ConvexBudgetStore(driver),
+    ],
+)
+def test_convex_client_validates_before_calling_the_driver(client: Any) -> None:
+    calls: list[str] = []
+
+    class RecordingDriver:
+        async def call(self, name: str, value: object) -> object:
+            calls.append(name)
+            return {"ok": True}
+
+    store = client(RecordingDriver())
+    with pytest.raises(InvalidSpendRequest):
+        asyncio.run(store.try_reserve("default", SpendRequest(cast(Any, {"cost": 0.5}))))
+    with pytest.raises(InvalidSpendRequest):
+        asyncio.run(store.release("default", Reservation("r", cast(Any, {"cost": -1}))))
+    assert calls == []

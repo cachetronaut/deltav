@@ -2,6 +2,7 @@ import {
   type BudgetStack,
   type BudgetStore,
   type Decision,
+  defaultDimensions,
   type Reservation,
   type Spend,
   type SpendRequest,
@@ -35,7 +36,7 @@ export class RemoteBudgetStore implements BudgetStore {
   }
 
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
-    validateSettlement(reservation, actual);
+    validateSettlement(reservation, actual, defaultDimensions, true);
     await this.post('/budget/settle', { stackId, reservation, actual });
   }
 

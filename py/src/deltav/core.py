@@ -79,10 +79,15 @@ def validate_spend_request(req: SpendRequest) -> str:
     return reservation_id
 
 
-def validate_settlement(reservation: Reservation, actual: Spend | None = None) -> None:
+def validate_settlement(
+    reservation: Reservation,
+    actual: Spend | None = None,
+    *,
+    allow_negative_actual: bool = False,
+) -> None:
     _require_units(reservation.estimate, "reservation estimate")
     if actual is not None:
-        _require_units(actual, "actual spend")
+        _require_units(actual, "actual spend", allow_negative=allow_negative_actual)
 
 
 def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
@@ -120,15 +125,21 @@ def find_replay(open_reservations: Iterable[Reservation], req: SpendRequest) -> 
             raise InvalidSpendRequest(
                 f"Reservation {reservation_id!r} is already open with a different estimate"
             )
-        return Decision(ok=True, reservation=held)
+        return Decision(ok=True, reservation=_copy(held))
     return None
 
 
-def holds(open_reservations: Iterable[Reservation], reservation: Reservation) -> bool:
-    return any(
-        held.id == reservation.id and (held.token is None or held.token == reservation.token)
-        for held in open_reservations
-    )
+def find_open(
+    open_reservations: Iterable[Reservation], reservation: Reservation
+) -> Reservation | None:
+    for held in open_reservations:
+        if held.id != reservation.id:
+            continue
+        if held.token is None:
+            return _copy(reservation)
+        if held.token == reservation.token:
+            return _copy(held)
+    return None
 
 
 def reserve(usage: Usage, req: SpendRequest) -> Usage:
@@ -165,6 +176,7 @@ def release(usage: Usage, reservation: Reservation) -> Usage:
 
 
 def reserve_stack(stack: list[Budget], usages: UsageMap, req: SpendRequest) -> UsageMap:
+    _require_units(req.estimate, "estimate")
     next_usages = dict(usages)
     for budget in stack:
         next_usages[budget.id] = reserve(next_usages.get(budget.id, empty_usage()), req)
@@ -174,6 +186,7 @@ def reserve_stack(stack: list[Budget], usages: UsageMap, req: SpendRequest) -> U
 def settle_stack(
     stack: list[Budget], usages: UsageMap, reservation: Reservation, actual: Spend
 ) -> UsageMap:
+    validate_settlement(reservation, actual)
     next_usages = dict(usages)
     for budget in stack:
         next_usages[budget.id] = settle(
@@ -183,6 +196,7 @@ def settle_stack(
 
 
 def release_stack(stack: list[Budget], usages: UsageMap, reservation: Reservation) -> UsageMap:
+    validate_settlement(reservation)
     next_usages = dict(usages)
     for budget in stack:
         next_usages[budget.id] = release(next_usages.get(budget.id, empty_usage()), reservation)
@@ -285,6 +299,10 @@ def _wire_integer(value: object) -> int:
     return int(value)
 
 
+def _copy(reservation: Reservation) -> Reservation:
+    return Reservation(reservation.id, dict(reservation.estimate), reservation.token)
+
+
 def _new_reservation(reservation_id: str, estimate: Spend) -> Reservation:
     return Reservation(reservation_id, dict(estimate), uuid.uuid4().hex)
 
@@ -297,7 +315,9 @@ def _reservation_id(req: SpendRequest) -> str:
     return req.reservation_id
 
 
-def _require_units(values: Mapping[str, object], label: str) -> None:
+def _require_units(
+    values: Mapping[str, object], label: str, *, allow_negative: bool = False
+) -> None:
     if not isinstance(values, Mapping):
         raise InvalidSpendRequest(f"{label} must be a mapping of dimension to amount")
     for dimension, amount in values.items():
@@ -305,7 +325,7 @@ def _require_units(values: Mapping[str, object], label: str) -> None:
             raise InvalidSpendRequest(f"{label} has a dimension that is not a non-empty string")
         if isinstance(amount, bool) or not isinstance(amount, int):
             raise InvalidSpendRequest(f"{label} {dimension!r} must be an integer, got {amount!r}")
-        if amount < 0:
+        if amount < 0 and not allow_negative:
             raise InvalidSpendRequest(f"{label} {dimension!r} must not be negative, got {amount}")
 
 

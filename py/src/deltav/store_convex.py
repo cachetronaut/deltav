@@ -21,8 +21,8 @@ from .core import (
     check_stack,
     decision_from_wire,
     decision_to_wire,
+    find_open,
     find_replay,
-    holds,
     release_stack,
     reservation_from_wire,
     reservation_to_wire,
@@ -30,6 +30,8 @@ from .core import (
     settle_stack,
     spend_request_from_wire,
     spend_request_to_wire,
+    validate_settlement,
+    validate_spend_request,
 )
 
 LOAD = "budget.load"
@@ -65,6 +67,7 @@ class ConvexBudgetStore:
         return _row_to_stack(result), _row_to_usage_map(result["usages"])
 
     async def try_reserve(self, stack_id: str, req: SpendRequest) -> Decision:
+        validate_spend_request(req)
         result = await self._driver.call(
             self._operations["try_reserve"],
             {"stackId": stack_id, "req": spend_request_to_wire(req)},
@@ -73,6 +76,7 @@ class ConvexBudgetStore:
         return decision_from_wire(result)
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
+        validate_settlement(reservation, actual, allow_negative_actual=True)
         await self._driver.call(
             self._operations["settle"],
             {
@@ -83,6 +87,7 @@ class ConvexBudgetStore:
         )
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
+        validate_settlement(reservation)
         await self._driver.call(
             self._operations["release"],
             {"stackId": stack_id, "reservation": reservation_to_wire(reservation)},
@@ -139,15 +144,14 @@ def create_budget_operations(initial: InitialState) -> list[ConvexStoreOperation
         stack_id = _stack_id_from(input_value)
         current = _require_stack(state, stack_id)
         reservation = reservation_from_wire(input_value["reservation"])
-        if not holds(_open_reservations(current), reservation):
+        held = find_open(_open_reservations(current), reservation)
+        if held is None:
             return None
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(
-                settle_stack(stack, usages, reservation, input_value["actual"])
-            ),
+            "usages": _usage_map_to_row(settle_stack(stack, usages, held, input_value["actual"])),
             "openReservations": _without(current["openReservations"], reservation.id),
         }
         return None
@@ -157,13 +161,14 @@ def create_budget_operations(initial: InitialState) -> list[ConvexStoreOperation
         stack_id = _stack_id_from(input_value)
         current = _require_stack(state, stack_id)
         reservation = reservation_from_wire(input_value["reservation"])
-        if not holds(_open_reservations(current), reservation):
+        held = find_open(_open_reservations(current), reservation)
+        if held is None:
             return None
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(release_stack(stack, usages, reservation)),
+            "usages": _usage_map_to_row(release_stack(stack, usages, held)),
             "openReservations": _without(current["openReservations"], reservation.id),
         }
         return None

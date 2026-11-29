@@ -7,14 +7,17 @@ import {
   check,
   checkStack,
   emptyUsage,
+  findOpen,
   findReplay,
   forecast,
-  holds,
   InvalidSpendRequestError,
   makeReservation,
   release,
+  releaseStack,
   reserve,
+  reserveStack,
   settle,
+  settleStack,
 } from '../src/index';
 
 const spendFixturePath = join(import.meta.dirname, 'conformance', 'spend', 'basic', 'request.json');
@@ -99,17 +102,22 @@ describe('check', () => {
     ).toThrow(InvalidSpendRequestError);
   });
 
-  it('lets a concurrent dimension release with a negative integer', () => {
-    const usage = { ...emptyUsage(), concurrent: { active_agents: 2 } };
-    const decision = check(budget('budget_task', 'task', { active_agents: 2 }), usage, {
-      estimate: { active_agents: -1 },
-    });
-    expect(decision.ok).toBe(true);
+  it('rejects a negative estimate even on a concurrent dimension', () => {
+    const usage = { ...emptyUsage(), concurrent: { active_agents: 1 } };
     expect(() =>
-      check(budget('budget_task', 'task', { active_agents: 2 }), usage, {
-        estimate: { active_agents: -0.5 },
+      check(budget('budget_task', 'task', { active_agents: 1 }), usage, {
+        estimate: { active_agents: -1 },
       }),
     ).toThrow(InvalidSpendRequestError);
+  });
+
+  it('lets a concurrent dimension go down through a negative actual at settle', () => {
+    const reservation = makeReservation({ active_agents: 0 }, 'leave');
+    const usage = { ...emptyUsage(), concurrent: { active_agents: 2 }, peak: { active_agents: 2 } };
+    expect(settle(usage, reservation, { active_agents: -1 }).concurrent.active_agents).toBe(1);
+    expect(() => settle(usage, reservation, { active_agents: -0.5 })).toThrow(
+      InvalidSpendRequestError,
+    );
   });
 
   it('rejects actual spend that is fractional or a negative cumulative amount', () => {
@@ -165,13 +173,27 @@ describe('reservation ids', () => {
     expect(findReplay([held], { estimate: { cost: 1 }, reservationId: 'job-43' })).toBeUndefined();
   });
 
-  it('matches settlement to the reservation token, not just the id', () => {
+  it('matches settlement to the held reservation by token', () => {
     const first = makeReservation({ cost: 3 }, 'job');
     const second = makeReservation({ cost: 1 }, 'job');
     expect(first.token).not.toBe(second.token);
-    expect(holds([second], first)).toBe(false);
-    expect(holds([second], second)).toBe(true);
-    expect(holds(['job'], first)).toBe(true);
+    expect(findOpen([second], first)).toBeUndefined();
+    const inflated = { ...second, estimate: { cost: 10 } };
+    expect(findOpen([second], inflated)).toEqual(second);
+    expect(findOpen(['job'], first)).toEqual(first);
+  });
+
+  it('validates a settlement before an empty stack would skip it', () => {
+    const reservation = makeReservation({ cost: 1 }, 'job');
+    expect(() => settleStack([], {}, reservation, { cost: Number.NaN })).toThrow(
+      InvalidSpendRequestError,
+    );
+    expect(() => releaseStack([], {}, { id: 'r', estimate: { cost: 0.5 } })).toThrow(
+      InvalidSpendRequestError,
+    );
+    expect(() => reserveStack([], {}, { estimate: { cost: -1 } })).toThrow(
+      InvalidSpendRequestError,
+    );
   });
 
   it('rejects invalid amounts in reserve and release', () => {
