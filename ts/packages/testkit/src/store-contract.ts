@@ -70,6 +70,23 @@ export function runBudgetStoreContract(
       const snapshot = await store.snapshot(stackId);
       expect(snapshot.budget_task?.cumulative.model_cost_usd).toBe(1);
     });
+
+    it('keeps the caller reservation id and refuses it while it is open', async () => {
+      const store = makeStore();
+      const request = { estimate: { model_cost_usd: 1 }, reservationId: 'job-42/attempt-1' };
+      const decision = await store.tryReserve(stackId, request);
+      expect(decision.ok && decision.reservation.id).toBe('job-42/attempt-1');
+      if (!decision.ok) {
+        return;
+      }
+
+      await expect(store.tryReserve(stackId, request)).rejects.toThrow(/already open/);
+      const held = await store.snapshot(stackId);
+      expect(held.budget_task?.reserved.model_cost_usd).toBe(1);
+
+      await store.settle(stackId, decision.reservation, { model_cost_usd: 1 });
+      expect((await store.tryReserve(stackId, request)).ok).toBe(true);
+    });
   });
 }
 

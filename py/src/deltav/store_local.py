@@ -31,7 +31,7 @@ class InMemoryBudgetStore:
     async def try_reserve(self, stack_id: str, req: SpendRequest) -> Decision:
         async with self._lock:
             stack, usages = self._require(stack_id)
-            decision = check_stack(stack, usages, req)
+            decision = check_stack(stack, usages, req, self._open.setdefault(stack_id, set()))
             if decision.ok and decision.reservation is not None:
                 self._stacks[stack_id] = (stack, reserve_stack(stack, usages, req))
                 self._open.setdefault(stack_id, set()).add(decision.reservation.id)

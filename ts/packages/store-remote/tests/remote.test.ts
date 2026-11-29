@@ -6,7 +6,7 @@ describe('RemoteBudgetStore', () => {
   it('delegates reserve, settle, and snapshot over HTTP', async () => {
     const local = new InMemoryBudgetStore({
       default: {
-        stack: [{ id: 'budget_task', layer: 'task', limits: { model_cost_usd: 1 } }],
+        stack: [{ id: 'budget_task', layer: 'task', limits: { model_cost_usd: 100 } }],
       },
     });
     const remote = new RemoteBudgetStore({
@@ -40,15 +40,15 @@ describe('RemoteBudgetStore', () => {
 
     const decision = await remote.tryReserve('default', {
       runId: 'run_remote',
-      estimate: { model_cost_usd: 0.5 },
+      estimate: { model_cost_usd: 50 },
     });
 
     expect(decision.ok).toBe(true);
     if (!decision.ok) {
       throw new Error('expected reservation');
     }
-    await remote.settle('default', decision.reservation, { model_cost_usd: 0.25 });
-    expect((await remote.snapshot('default')).budget_task?.cumulative.model_cost_usd).toBe(0.25);
+    await remote.settle('default', decision.reservation, { model_cost_usd: 25 });
+    expect((await remote.snapshot('default')).budget_task?.cumulative.model_cost_usd).toBe(25);
   });
 });
 

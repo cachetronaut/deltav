@@ -134,7 +134,9 @@ def _list(value: object) -> list[object]:
     return cast(list[object], value)
 
 
-def _number(value: object) -> float:
-    if not isinstance(value, int | float):
-        raise TypeError("Value must be numeric")
-    return float(value)
+def _number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError("Value must be an integer")
+    if isinstance(value, float) and not value.is_integer():
+        raise TypeError("Value must be an integer")
+    return int(value)

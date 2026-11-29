@@ -4,6 +4,7 @@ export {
   checkStack,
   emptyUsage,
   forecast,
+  InvalidSpendRequestError,
   makeReservation,
   release,
   releaseStack,

@@ -109,14 +109,13 @@ def create_budget_operations(initial: InitialState) -> list[ConvexStoreOperation
         current = _require_stack(state, stack_id)
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
-        decision = check_stack(stack, usages, _row_to_spend_request(input_value["req"]))
+        req = _row_to_spend_request(input_value["req"])
+        decision = check_stack(stack, usages, req, current["openReservations"])
         if not decision.ok or decision.reservation is None:
             return _decision_to_row(decision)
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(
-                reserve_stack(stack, usages, _row_to_spend_request(input_value["req"]))
-            ),
+            "usages": _usage_map_to_row(reserve_stack(stack, usages, req)),
             "openReservations": [*current["openReservations"], decision.reservation.id],
         }
         return _decision_to_row(decision)
@@ -226,11 +225,19 @@ def _row_to_stack(row: Any) -> list[Budget]:
 
 
 def _spend_request_to_row(req: SpendRequest) -> dict[str, Any]:
-    return {"estimate": dict(req.estimate), "run_id": req.run_id}
+    return {
+        "estimate": dict(req.estimate),
+        "run_id": req.run_id,
+        "reservation_id": req.reservation_id,
+    }
 
 
 def _row_to_spend_request(row: Any) -> SpendRequest:
-    return SpendRequest(estimate=dict(row["estimate"]), run_id=row.get("run_id"))
+    return SpendRequest(
+        estimate=dict(row["estimate"]),
+        run_id=row.get("run_id"),
+        reservation_id=row.get("reservation_id"),
+    )
 
 
 def _reservation_to_row(reservation: Reservation) -> dict[str, Any]:

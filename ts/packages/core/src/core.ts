@@ -6,13 +6,60 @@ import type {
   Dimension,
   Forecast,
   Reservation,
+  ReservationId,
   Spend,
   SpendRequest,
   Usage,
   UsageMap,
 } from './types.js';
 
-let nextReservationSeq = 1;
+export class InvalidSpendRequestError extends Error {
+  override readonly name = 'InvalidSpendRequestError';
+}
+
+function requireUnits(
+  values: unknown,
+  label: string,
+  mayDecrease: (dimension: string) => boolean = () => false,
+): void {
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+    throw new InvalidSpendRequestError(`${label} must be a mapping of dimension to amount`);
+  }
+  for (const [dimension, amount] of Object.entries(values)) {
+    if (dimension === '') {
+      throw new InvalidSpendRequestError(`${label} has an empty dimension name`);
+    }
+    if (typeof amount !== 'number' || !Number.isSafeInteger(amount)) {
+      throw new InvalidSpendRequestError(
+        `${label} ${JSON.stringify(dimension)} must be an integer, got ${String(amount)}`,
+      );
+    }
+    if (amount < 0 && !mayDecrease(dimension)) {
+      throw new InvalidSpendRequestError(
+        `${label} ${JSON.stringify(dimension)} must not be negative, got ${amount}`,
+      );
+    }
+  }
+}
+
+function releasesConcurrency(dimensions: readonly Dimension[]): (dimension: string) => boolean {
+  return (dimension) => dimensionKind(dimension, dimensions) === 'concurrent';
+}
+
+function generatedReservationId(): ReservationId {
+  return `reservation_${globalThis.crypto.randomUUID().replaceAll('-', '')}`;
+}
+
+function reservationIdOf(req: SpendRequest): ReservationId {
+  const id: unknown = req.reservationId;
+  if (id === undefined) {
+    return generatedReservationId();
+  }
+  if (typeof id !== 'string' || id.trim() === '') {
+    throw new InvalidSpendRequestError('Reservation id must be a non-empty string');
+  }
+  return id;
+}
 
 function numberAt(values: Readonly<Record<string, number>>, key: string): number {
   return values[key] ?? 0;
@@ -37,17 +84,13 @@ function addDelta(values: Readonly<Record<string, number>>, delta: Spend): Recor
   return next;
 }
 
-function reservationId(): string {
-  const id = `reservation_${nextReservationSeq}`;
-  nextReservationSeq += 1;
-  return id;
-}
-
-export function makeReservation(estimate: Spend): Reservation {
-  return {
-    id: reservationId(),
-    estimate: { ...estimate },
-  };
+export function makeReservation(
+  estimate: Spend,
+  id: ReservationId = generatedReservationId(),
+  dimensions: readonly Dimension[] = defaultDimensions,
+): Reservation {
+  requireUnits(estimate, 'estimate', releasesConcurrency(dimensions));
+  return { id: reservationIdOf({ estimate, reservationId: id }), estimate: { ...estimate } };
 }
 
 export function emptyUsage(_dimensions: readonly Dimension[] = defaultDimensions): Usage {
@@ -65,24 +108,15 @@ export function check(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
+  const id = reservationIdOf(req);
+  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  requireUnits(budget.limits, `limits of budget ${JSON.stringify(budget.id)}`);
   for (const [dimension, amount] of Object.entries(req.estimate)) {
     const limit = budget.limits[dimension];
     if (limit === undefined) {
       continue;
     }
     const kind = dimensionKind(dimension, dimensions);
-    if (kind === 'cumulative' && amount < 0) {
-      return {
-        ok: false,
-        breach: {
-          budgetId: budget.id,
-          layer: budget.layer,
-          dimension,
-          limit: 0,
-          wouldBe: amount,
-        },
-      };
-    }
     const base =
       kind === 'concurrent'
         ? numberAt(usage.concurrent, dimension)
@@ -113,7 +147,7 @@ export function check(
       };
     }
   }
-  return { ok: true, reservation: makeReservation(req.estimate) };
+  return { ok: true, reservation: { id, estimate: { ...req.estimate } } };
 }
 
 export function reserve(usage: Usage, req: SpendRequest): Usage {
@@ -129,6 +163,7 @@ export function settle(
   actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Usage {
+  requireUnits(actual, 'actual spend', releasesConcurrency(dimensions));
   const cumulative: Record<string, number> = { ...usage.cumulative };
   const concurrent: Record<string, number> = { ...usage.concurrent };
   const peak: Record<string, number> = { ...usage.peak };
@@ -167,16 +202,23 @@ export function checkStack(
   usages: UsageMap,
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
+  openReservations: Iterable<ReservationId> = [],
 ): Decision {
-  let reservation: Reservation | undefined;
+  const id = reservationIdOf(req);
+  for (const open of openReservations) {
+    if (open === id) {
+      throw new InvalidSpendRequestError(`Reservation ${JSON.stringify(id)} is already open`);
+    }
+  }
+  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  const pinned: SpendRequest = { ...req, reservationId: id };
   for (const budget of stack) {
-    const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), req, dimensions);
+    const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), pinned, dimensions);
     if (!decision.ok) {
       return decision;
     }
-    reservation = decision.reservation;
   }
-  return { ok: true, reservation: reservation ?? makeReservation(req.estimate) };
+  return { ok: true, reservation: { id, estimate: { ...req.estimate } } };
 }
 
 export function reserveStack(stack: BudgetStack, usages: UsageMap, req: SpendRequest): UsageMap {

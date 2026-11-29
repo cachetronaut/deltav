@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import json
+import uuid
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
-Spend = dict[str, float]
+Spend = dict[str, int]
 
 
 @dataclass(frozen=True)
 class Budget:
     id: str
     layer: str
-    limits: dict[str, float]
+    limits: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Usage:
 class SpendRequest:
     estimate: Spend
     run_id: str | None = None
+    reservation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -39,8 +42,8 @@ class Breach:
     budget_id: str
     layer: str
     dimension: str
-    limit: float
-    would_be: float
+    limit: int
+    would_be: int
 
 
 @dataclass(frozen=True)
@@ -51,7 +54,10 @@ class Decision:
 
 
 UsageMap = dict[str, Usage]
-_next_reservation = 1
+
+
+class InvalidSpendRequest(ValueError):
+    pass
 
 
 class BudgetStore(Protocol):
@@ -67,32 +73,38 @@ def empty_usage() -> Usage:
 
 
 def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
+    reservation_id = _reservation_id(req)
+    _require_units(req.estimate, "estimate")
+    _require_units(budget.limits, f"limits of budget {budget.id!r}")
     for dimension, amount in req.estimate.items():
         limit = budget.limits.get(dimension)
         if limit is None:
             continue
-        if amount < 0:
-            return Decision(
-                ok=False,
-                breach=Breach(budget.id, budget.layer, dimension, 0, amount),
-            )
         would_be = usage.cumulative.get(dimension, 0) + usage.reserved.get(dimension, 0) + amount
         if would_be > limit:
             return Decision(
                 ok=False,
                 breach=Breach(budget.id, budget.layer, dimension, limit, would_be),
             )
-    return Decision(ok=True, reservation=_reservation(req.estimate))
+    return Decision(ok=True, reservation=Reservation(reservation_id, dict(req.estimate)))
 
 
-def check_stack(stack: list[Budget], usages: UsageMap, req: SpendRequest) -> Decision:
-    reservation: Reservation | None = None
+def check_stack(
+    stack: list[Budget],
+    usages: UsageMap,
+    req: SpendRequest,
+    open_reservations: Collection[str] = (),
+) -> Decision:
+    reservation_id = _reservation_id(req)
+    if reservation_id in open_reservations:
+        raise InvalidSpendRequest(f"Reservation {reservation_id!r} is already open")
+    _require_units(req.estimate, "estimate")
+    pinned = SpendRequest(req.estimate, req.run_id, reservation_id)
     for budget in stack:
-        decision = check(budget, usages.get(budget.id, empty_usage()), req)
+        decision = check(budget, usages.get(budget.id, empty_usage()), pinned)
         if not decision.ok:
             return decision
-        reservation = decision.reservation
-    return Decision(ok=True, reservation=reservation or _reservation(req.estimate))
+    return Decision(ok=True, reservation=Reservation(reservation_id, dict(req.estimate)))
 
 
 def reserve(usage: Usage, req: SpendRequest) -> Usage:
@@ -105,6 +117,7 @@ def reserve(usage: Usage, req: SpendRequest) -> Usage:
 
 
 def settle(usage: Usage, reservation: Reservation, actual: Spend) -> Usage:
+    _require_units(actual, "actual spend")
     cumulative = dict(usage.cumulative)
     for dimension, amount in actual.items():
         cumulative[dimension] = cumulative.get(dimension, 0) + amount
@@ -154,11 +167,24 @@ def canonicalize(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=_json_default)
 
 
-def _reservation(estimate: Spend) -> Reservation:
-    global _next_reservation
-    reservation = Reservation(id=f"reservation_{_next_reservation}", estimate=dict(estimate))
-    _next_reservation += 1
-    return reservation
+def _reservation_id(req: SpendRequest) -> str:
+    if req.reservation_id is None:
+        return f"reservation_{uuid.uuid4().hex}"
+    if not isinstance(req.reservation_id, str) or not req.reservation_id.strip():
+        raise InvalidSpendRequest("Reservation id must be a non-empty string")
+    return req.reservation_id
+
+
+def _require_units(values: Mapping[str, object], label: str) -> None:
+    if not isinstance(values, Mapping):
+        raise InvalidSpendRequest(f"{label} must be a mapping of dimension to amount")
+    for dimension, amount in values.items():
+        if not isinstance(dimension, str) or not dimension:
+            raise InvalidSpendRequest(f"{label} has a dimension that is not a non-empty string")
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise InvalidSpendRequest(f"{label} {dimension!r} must be an integer, got {amount!r}")
+        if amount < 0:
+            raise InvalidSpendRequest(f"{label} {dimension!r} must not be negative, got {amount}")
 
 
 def _add_delta(values: Spend, delta: Spend) -> Spend:

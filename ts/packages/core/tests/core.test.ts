@@ -8,6 +8,8 @@ import {
   checkStack,
   emptyUsage,
   forecast,
+  InvalidSpendRequestError,
+  makeReservation,
   release,
   reserve,
   settle,
@@ -45,16 +47,16 @@ describe('check', () => {
       budget_org: emptyUsage(),
       budget_task: {
         ...emptyUsage(),
-        cumulative: { model_cost_usd: 1.5 },
+        cumulative: { model_cost_usd: 15 },
       },
     };
     const decision = checkStack(
       [
-        budget('budget_org', 'org', { model_cost_usd: 10 }),
-        budget('budget_task', 'task', { model_cost_usd: 2 }),
+        budget('budget_org', 'org', { model_cost_usd: 100 }),
+        budget('budget_task', 'task', { model_cost_usd: 20 }),
       ],
       usages,
-      { estimate: { model_cost_usd: 1 } },
+      { estimate: { model_cost_usd: 10 } },
     );
 
     expect(decision).toEqual({
@@ -63,18 +65,104 @@ describe('check', () => {
         budgetId: 'budget_task',
         layer: 'task',
         dimension: 'model_cost_usd',
-        limit: 2,
-        wouldBe: 2.5,
+        limit: 20,
+        wouldBe: 25,
       },
     });
   });
 
-  it('rejects negative cumulative spend', () => {
-    const decision = check(budget('budget_task', 'task', { model_cost_usd: 2 }), emptyUsage(), {
-      estimate: { model_cost_usd: -1 },
-    });
+  it.each([
+    { cost: Number.NaN },
+    { cost: Number.POSITIVE_INFINITY },
+    { cost: 0.5 },
+    { cost: 2 ** 53 },
+    { cost: -1 },
+    { unlimited: -5 },
+    { cost: true },
+    { cost: '3' },
+    { '': 1 },
+  ])('rejects spend that is not a non-negative integer: %o', (estimate) => {
+    expect(() =>
+      check(budget('budget_task', 'task', { cost: 10 }), emptyUsage(), {
+        estimate: estimate as unknown as Record<string, number>,
+      }),
+    ).toThrow(InvalidSpendRequestError);
+  });
 
-    expect(decision.ok).toBe(false);
+  it.each([Number.NaN, 0.5, -1])('rejects a budget limit of %d', (limit) => {
+    expect(() =>
+      check(budget('budget_task', 'task', { cost: limit }), emptyUsage(), {
+        estimate: { cost: 1 },
+      }),
+    ).toThrow(InvalidSpendRequestError);
+  });
+
+  it('lets a concurrent dimension release with a negative integer', () => {
+    const usage = { ...emptyUsage(), concurrent: { active_agents: 2 } };
+    const decision = check(budget('budget_task', 'task', { active_agents: 2 }), usage, {
+      estimate: { active_agents: -1 },
+    });
+    expect(decision.ok).toBe(true);
+    expect(() =>
+      check(budget('budget_task', 'task', { active_agents: 2 }), usage, {
+        estimate: { active_agents: -0.5 },
+      }),
+    ).toThrow(InvalidSpendRequestError);
+  });
+
+  it('rejects actual spend that is fractional or a negative cumulative amount', () => {
+    const reservation = makeReservation({ cost: 1 }, 'job-1');
+    expect(() => settle(emptyUsage(), reservation, { cost: 0.5 })).toThrow(
+      InvalidSpendRequestError,
+    );
+    expect(() => settle(emptyUsage(), reservation, { cost: -1 })).toThrow(InvalidSpendRequestError);
+  });
+});
+
+describe('reservation ids', () => {
+  it('keeps the caller id across every layer of a stack', () => {
+    const decision = checkStack(
+      [budget('budget_org', 'org', { cost: 10 }), budget('budget_task', 'task', { cost: 10 })],
+      {},
+      { estimate: { cost: 1 }, reservationId: 'job-42/attempt-1' },
+    );
+
+    expect(decision).toEqual({
+      ok: true,
+      reservation: { id: 'job-42/attempt-1', estimate: { cost: 1 } },
+    });
+  });
+
+  it('generates ids that do not repeat', () => {
+    const ids = new Set(Array.from({ length: 100 }, () => makeReservation({ cost: 1 }).id));
+    expect(ids.size).toBe(100);
+    for (const id of ids) {
+      expect(id).toMatch(/^reservation_[0-9a-f]{32}$/);
+    }
+  });
+
+  it.each(['', '   ', 7])('rejects the reservation id %o', (reservationId) => {
+    expect(() =>
+      check(budget('budget_task', 'task', { cost: 10 }), emptyUsage(), {
+        estimate: { cost: 1 },
+        reservationId: reservationId as string,
+      }),
+    ).toThrow(InvalidSpendRequestError);
+  });
+
+  it('refuses an id that is already open', () => {
+    expect(() =>
+      checkStack(
+        [budget('budget_task', 'task', { cost: 10 })],
+        {},
+        {
+          estimate: { cost: 1 },
+          reservationId: 'job-42',
+        },
+        undefined,
+        ['job-42'],
+      ),
+    ).toThrow(InvalidSpendRequestError);
   });
 });
 
@@ -148,7 +236,14 @@ describe('spend conformance', () => {
   it('accepts the frozen spend request shape', () => {
     const request = JSON.parse(readFileSync(spendFixturePath, 'utf8')) as SpendRequest;
     expect(canonicalize(request)).toBe(
-      '{"estimate":{"tokens":1200,"usd":0.05},"runId":"run_demo_01"}',
+      '{"estimate":{"tokens":1200,"usd_micros":50000},"runId":"run_demo_01"}',
     );
+    expect(
+      check(
+        budget('budget_task', 'task', { tokens: 2000, usd_micros: 100000 }),
+        emptyUsage(),
+        request,
+      ).ok,
+    ).toBe(true);
   });
 });

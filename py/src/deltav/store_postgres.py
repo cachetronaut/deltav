@@ -51,7 +51,7 @@ class DriverBudgetStore:
         def update(state: Row) -> tuple[Decision, Row]:
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
-            decision = check_stack(stack, usages, req)
+            decision = check_stack(stack, usages, req, state["openReservations"])
             if not decision.ok or decision.reservation is None:
                 return decision, state
             next_state = {

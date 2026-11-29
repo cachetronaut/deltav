@@ -3,6 +3,7 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
+  defaultDimensions,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -133,7 +134,13 @@ export function createBudgetOperations(
       async run(_ctx, input) {
         const { stackId, req } = input as unknown as { stackId: string; req: SpendRequest };
         const current = requireStack(state, stackId);
-        const decision = checkStack(current.stack, current.usages, req);
+        const decision = checkStack(
+          current.stack,
+          current.usages,
+          req,
+          defaultDimensions,
+          current.openReservations,
+        );
         if (!decision.ok) {
           return decision as unknown as JsonValue;
         }

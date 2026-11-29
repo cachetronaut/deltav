@@ -3,6 +3,7 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
+  defaultDimensions,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -45,7 +46,13 @@ export class InMemoryBudgetStore implements BudgetStore {
   async tryReserve(stackId: string, req: SpendRequest): Promise<Decision> {
     return this.withLock(async () => {
       const state = this.requireStack(stackId);
-      const decision = checkStack(state.stack, state.usages, req);
+      const decision = checkStack(
+        state.stack,
+        state.usages,
+        req,
+        defaultDimensions,
+        state.openReservations,
+      );
       if (decision.ok) {
         state.usages = reserveStack(state.stack, state.usages, req);
         state.openReservations.add(decision.reservation.id);

@@ -25,6 +25,7 @@ export type Spend = Readonly<Record<string, number>>;
 
 export interface SpendRequest {
   readonly runId?: RunId;
+  readonly reservationId?: ReservationId;
   readonly estimate: Spend;
 }
 

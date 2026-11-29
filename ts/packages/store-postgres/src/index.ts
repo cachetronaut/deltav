@@ -3,6 +3,7 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
+  defaultDimensions,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -59,7 +60,13 @@ export class DriverBudgetStore implements BudgetStore {
 
   async tryReserve(stackId: string, req: SpendRequest): Promise<Decision> {
     return this.cas<Decision>(stackId, (state) => {
-      const decision = checkStack(state.stack, state.usages, req);
+      const decision = checkStack(
+        state.stack,
+        state.usages,
+        req,
+        defaultDimensions,
+        state.openReservations,
+      );
       if (!decision.ok) {
         return { result: decision, next: state };
       }
