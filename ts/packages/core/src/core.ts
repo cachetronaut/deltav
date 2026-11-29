@@ -46,8 +46,24 @@ function releasesConcurrency(dimensions: readonly Dimension[]): (dimension: stri
   return (dimension) => dimensionKind(dimension, dimensions) === 'concurrent';
 }
 
+function randomHex(): string {
+  return globalThis.crypto.randomUUID().replaceAll('-', '');
+}
+
 function generatedReservationId(): ReservationId {
-  return `reservation_${globalThis.crypto.randomUUID().replaceAll('-', '')}`;
+  return `reservation_${randomHex()}`;
+}
+
+function newReservation(id: ReservationId, estimate: Spend): Reservation {
+  return { id, estimate: { ...estimate }, token: randomHex() };
+}
+
+function sameSpend(left: Spend, right: Spend): boolean {
+  const leftKeys = Object.keys(left);
+  return (
+    leftKeys.length === Object.keys(right).length &&
+    leftKeys.every((key) => Object.hasOwn(right, key) && left[key] === right[key])
+  );
 }
 
 function reservationIdOf(req: SpendRequest): ReservationId {
@@ -89,8 +105,71 @@ export function makeReservation(
   id: ReservationId = generatedReservationId(),
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Reservation {
-  requireUnits(estimate, 'estimate', releasesConcurrency(dimensions));
-  return { id: reservationIdOf({ estimate, reservationId: id }), estimate: { ...estimate } };
+  return newReservation(
+    validateSpendRequest({ estimate, reservationId: id }, dimensions),
+    estimate,
+  );
+}
+
+export function validateSpendRequest(
+  req: SpendRequest,
+  dimensions: readonly Dimension[] = defaultDimensions,
+): ReservationId {
+  const id = reservationIdOf(req);
+  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  return id;
+}
+
+export function validateSettlement(
+  reservation: Reservation,
+  actual?: Spend,
+  dimensions: readonly Dimension[] = defaultDimensions,
+): void {
+  requireUnits(reservation.estimate, 'reservation estimate', releasesConcurrency(dimensions));
+  if (actual !== undefined) {
+    requireUnits(actual, 'actual spend', releasesConcurrency(dimensions));
+  }
+}
+
+export function openReservation(value: ReservationId | Reservation): Reservation {
+  return typeof value === 'string' ? { id: value, estimate: {} } : value;
+}
+
+export function findReplay(
+  open: Iterable<ReservationId | Reservation>,
+  req: SpendRequest,
+  dimensions: readonly Dimension[] = defaultDimensions,
+): Decision | undefined {
+  const id = validateSpendRequest(req, dimensions);
+  for (const value of open) {
+    const held = openReservation(value);
+    if (held.id !== id) {
+      continue;
+    }
+    if (held.token === undefined || !sameSpend(held.estimate, req.estimate)) {
+      throw new InvalidSpendRequestError(
+        `Reservation ${JSON.stringify(id)} is already open with a different estimate`,
+      );
+    }
+    return { ok: true, reservation: held };
+  }
+  return undefined;
+}
+
+export function holds(
+  open: Iterable<ReservationId | Reservation>,
+  reservation: Reservation,
+): boolean {
+  for (const value of open) {
+    const held = openReservation(value);
+    if (
+      held.id === reservation.id &&
+      (held.token === undefined || held.token === reservation.token)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function emptyUsage(_dimensions: readonly Dimension[] = defaultDimensions): Usage {
@@ -108,8 +187,7 @@ export function check(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
-  const id = reservationIdOf(req);
-  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  const id = validateSpendRequest(req, dimensions);
   requireUnits(budget.limits, `limits of budget ${JSON.stringify(budget.id)}`);
   for (const [dimension, amount] of Object.entries(req.estimate)) {
     const limit = budget.limits[dimension];
@@ -147,10 +225,15 @@ export function check(
       };
     }
   }
-  return { ok: true, reservation: { id, estimate: { ...req.estimate } } };
+  return { ok: true, reservation: newReservation(id, req.estimate) };
 }
 
-export function reserve(usage: Usage, req: SpendRequest): Usage {
+export function reserve(
+  usage: Usage,
+  req: SpendRequest,
+  dimensions: readonly Dimension[] = defaultDimensions,
+): Usage {
+  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
   return {
     ...usage,
     reserved: addDelta(usage.reserved, req.estimate),
@@ -163,7 +246,7 @@ export function settle(
   actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Usage {
-  requireUnits(actual, 'actual spend', releasesConcurrency(dimensions));
+  validateSettlement(reservation, actual, dimensions);
   const cumulative: Record<string, number> = { ...usage.cumulative };
   const concurrent: Record<string, number> = { ...usage.concurrent };
   const peak: Record<string, number> = { ...usage.peak };
@@ -190,7 +273,12 @@ export function settle(
   };
 }
 
-export function release(usage: Usage, reservation: Reservation): Usage {
+export function release(
+  usage: Usage,
+  reservation: Reservation,
+  dimensions: readonly Dimension[] = defaultDimensions,
+): Usage {
+  validateSettlement(reservation, undefined, dimensions);
   return {
     ...usage,
     reserved: addDelta(usage.reserved, negate(reservation.estimate)),
@@ -202,15 +290,8 @@ export function checkStack(
   usages: UsageMap,
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
-  openReservations: Iterable<ReservationId> = [],
 ): Decision {
-  const id = reservationIdOf(req);
-  for (const open of openReservations) {
-    if (open === id) {
-      throw new InvalidSpendRequestError(`Reservation ${JSON.stringify(id)} is already open`);
-    }
-  }
-  requireUnits(req.estimate, 'estimate', releasesConcurrency(dimensions));
+  const id = validateSpendRequest(req, dimensions);
   const pinned: SpendRequest = { ...req, reservationId: id };
   for (const budget of stack) {
     const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), pinned, dimensions);
@@ -218,7 +299,7 @@ export function checkStack(
       return decision;
     }
   }
-  return { ok: true, reservation: { id, estimate: { ...req.estimate } } };
+  return { ok: true, reservation: newReservation(id, req.estimate) };
 }
 
 export function reserveStack(stack: BudgetStack, usages: UsageMap, req: SpendRequest): UsageMap {

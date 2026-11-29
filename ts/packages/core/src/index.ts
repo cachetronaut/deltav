@@ -3,15 +3,20 @@ export {
   check,
   checkStack,
   emptyUsage,
+  findReplay,
   forecast,
+  holds,
   InvalidSpendRequestError,
   makeReservation,
+  openReservation,
   release,
   releaseStack,
   reserve,
   reserveStack,
   settle,
   settleStack,
+  validateSettlement,
+  validateSpendRequest,
 } from './core.js';
 export { defaultDimensions, dimensionKind } from './dimensions.js';
 export type {

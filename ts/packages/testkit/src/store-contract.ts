@@ -71,21 +71,45 @@ export function runBudgetStoreContract(
       expect(snapshot.budget_task?.cumulative.model_cost_usd).toBe(1);
     });
 
-    it('keeps the caller reservation id and refuses it while it is open', async () => {
+    it('replays a retried reservation without counting it twice', async () => {
       const store = makeStore();
       const request = { estimate: { model_cost_usd: 1 }, reservationId: 'job-42/attempt-1' };
       const decision = await store.tryReserve(stackId, request);
       expect(decision.ok && decision.reservation.id).toBe('job-42/attempt-1');
-      if (!decision.ok) {
-        return;
-      }
-
-      await expect(store.tryReserve(stackId, request)).rejects.toThrow(/already open/);
+      expect(await store.tryReserve(stackId, request)).toEqual(decision);
       const held = await store.snapshot(stackId);
       expect(held.budget_task?.reserved.model_cost_usd).toBe(1);
+      await expect(
+        store.tryReserve(stackId, { ...request, estimate: { model_cost_usd: 2 } }),
+      ).rejects.toThrow(/already open/);
+    });
 
-      await store.settle(stackId, decision.reservation, { model_cost_usd: 1 });
-      expect((await store.tryReserve(stackId, request)).ok).toBe(true);
+    it('ignores a replayed release of an earlier reservation with the same id', async () => {
+      const store = makeStore();
+      const first = await store.tryReserve(stackId, {
+        estimate: { model_cost_usd: 2 },
+        reservationId: 'job',
+      });
+      if (!first.ok) {
+        throw new Error('first reservation was denied');
+      }
+      await store.release(stackId, first.reservation);
+      const second = await store.tryReserve(stackId, {
+        estimate: { model_cost_usd: 1 },
+        reservationId: 'job',
+      });
+      if (!second.ok) {
+        throw new Error('second reservation was denied');
+      }
+
+      await store.release(stackId, first.reservation);
+      await store.settle(stackId, first.reservation, { model_cost_usd: 2 });
+      expect((await store.snapshot(stackId)).budget_task?.reserved.model_cost_usd).toBe(1);
+
+      await store.settle(stackId, second.reservation, { model_cost_usd: 1 });
+      const settled = await store.snapshot(stackId);
+      expect(settled.budget_task?.reserved.model_cost_usd).toBeUndefined();
+      expect(settled.budget_task?.cumulative.model_cost_usd).toBe(1);
     });
   });
 }

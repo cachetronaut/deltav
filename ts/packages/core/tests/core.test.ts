@@ -7,7 +7,9 @@ import {
   check,
   checkStack,
   emptyUsage,
+  findReplay,
   forecast,
+  holds,
   InvalidSpendRequestError,
   makeReservation,
   release,
@@ -129,7 +131,7 @@ describe('reservation ids', () => {
 
     expect(decision).toEqual({
       ok: true,
-      reservation: { id: 'job-42/attempt-1', estimate: { cost: 1 } },
+      reservation: { id: 'job-42/attempt-1', estimate: { cost: 1 }, token: expect.any(String) },
     });
   });
 
@@ -150,19 +152,35 @@ describe('reservation ids', () => {
     ).toThrow(InvalidSpendRequestError);
   });
 
-  it('refuses an id that is already open', () => {
+  it('replays an open reservation and refuses the id with a different estimate', () => {
+    const held = makeReservation({ cost: 1 }, 'job-42');
+    const replay = findReplay(['other', held], { estimate: { cost: 1 }, reservationId: 'job-42' });
+    expect(replay).toEqual({ ok: true, reservation: held });
+    expect(() => findReplay([held], { estimate: { cost: 2 }, reservationId: 'job-42' })).toThrow(
+      InvalidSpendRequestError,
+    );
     expect(() =>
-      checkStack(
-        [budget('budget_task', 'task', { cost: 10 })],
-        {},
-        {
-          estimate: { cost: 1 },
-          reservationId: 'job-42',
-        },
-        undefined,
-        ['job-42'],
-      ),
+      findReplay(['job-42'], { estimate: { cost: 1 }, reservationId: 'job-42' }),
     ).toThrow(InvalidSpendRequestError);
+    expect(findReplay([held], { estimate: { cost: 1 }, reservationId: 'job-43' })).toBeUndefined();
+  });
+
+  it('matches settlement to the reservation token, not just the id', () => {
+    const first = makeReservation({ cost: 3 }, 'job');
+    const second = makeReservation({ cost: 1 }, 'job');
+    expect(first.token).not.toBe(second.token);
+    expect(holds([second], first)).toBe(false);
+    expect(holds([second], second)).toBe(true);
+    expect(holds(['job'], first)).toBe(true);
+  });
+
+  it('rejects invalid amounts in reserve and release', () => {
+    expect(() => reserve(emptyUsage(), { estimate: { cost: Number.NaN } })).toThrow(
+      InvalidSpendRequestError,
+    );
+    expect(() => release(emptyUsage(), { id: 'r', estimate: { cost: 0.5 } })).toThrow(
+      InvalidSpendRequestError,
+    );
   });
 });
 

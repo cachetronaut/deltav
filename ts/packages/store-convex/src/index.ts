@@ -3,7 +3,9 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
-  defaultDimensions,
+  findReplay,
+  holds,
+  openReservation,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -42,7 +44,7 @@ export interface ConvexBudgetStoreOptions {
 interface PersistedStackState {
   readonly stack: BudgetStack;
   readonly usages: UsageMap;
-  readonly openReservations: readonly string[];
+  readonly openReservations: readonly (string | Reservation)[];
 }
 
 interface ConvexBudgetOperationState {
@@ -134,20 +136,18 @@ export function createBudgetOperations(
       async run(_ctx, input) {
         const { stackId, req } = input as unknown as { stackId: string; req: SpendRequest };
         const current = requireStack(state, stackId);
-        const decision = checkStack(
-          current.stack,
-          current.usages,
-          req,
-          defaultDimensions,
-          current.openReservations,
-        );
+        const replay = findReplay(current.openReservations, req);
+        if (replay !== undefined) {
+          return replay as unknown as JsonValue;
+        }
+        const decision = checkStack(current.stack, current.usages, req);
         if (!decision.ok) {
           return decision as unknown as JsonValue;
         }
         state.stacks.set(stackId, {
           ...current,
           usages: reserveStack(current.stack, current.usages, req),
-          openReservations: [...current.openReservations, decision.reservation.id],
+          openReservations: [...current.openReservations, decision.reservation],
         });
         return decision as unknown as JsonValue;
       },
@@ -162,13 +162,15 @@ export function createBudgetOperations(
           actual: Spend;
         };
         const current = requireStack(state, stackId);
-        if (!current.openReservations.includes(reservation.id)) {
+        if (!holds(current.openReservations, reservation)) {
           return null;
         }
         state.stacks.set(stackId, {
           ...current,
           usages: settleStack(current.stack, current.usages, reservation, actual),
-          openReservations: current.openReservations.filter((id) => id !== reservation.id),
+          openReservations: current.openReservations.filter(
+            (held) => openReservation(held).id !== reservation.id,
+          ),
         });
         return null;
       },
@@ -182,13 +184,15 @@ export function createBudgetOperations(
           reservation: Reservation;
         };
         const current = requireStack(state, stackId);
-        if (!current.openReservations.includes(reservation.id)) {
+        if (!holds(current.openReservations, reservation)) {
           return null;
         }
         state.stacks.set(stackId, {
           ...current,
           usages: releaseStack(current.stack, current.usages, reservation),
-          openReservations: current.openReservations.filter((id) => id !== reservation.id),
+          openReservations: current.openReservations.filter(
+            (held) => openReservation(held).id !== reservation.id,
+          ),
         });
         return null;
       },

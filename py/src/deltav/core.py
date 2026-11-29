@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 Spend = dict[str, int]
 
@@ -35,6 +35,7 @@ class SpendRequest:
 class Reservation:
     id: str
     estimate: Spend
+    token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,9 +73,20 @@ def empty_usage() -> Usage:
     return Usage()
 
 
-def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
+def validate_spend_request(req: SpendRequest) -> str:
     reservation_id = _reservation_id(req)
     _require_units(req.estimate, "estimate")
+    return reservation_id
+
+
+def validate_settlement(reservation: Reservation, actual: Spend | None = None) -> None:
+    _require_units(reservation.estimate, "reservation estimate")
+    if actual is not None:
+        _require_units(actual, "actual spend")
+
+
+def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
+    reservation_id = validate_spend_request(req)
     _require_units(budget.limits, f"limits of budget {budget.id!r}")
     for dimension, amount in req.estimate.items():
         limit = budget.limits.get(dimension)
@@ -86,28 +98,41 @@ def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
                 ok=False,
                 breach=Breach(budget.id, budget.layer, dimension, limit, would_be),
             )
-    return Decision(ok=True, reservation=Reservation(reservation_id, dict(req.estimate)))
+    return Decision(ok=True, reservation=_new_reservation(reservation_id, req.estimate))
 
 
-def check_stack(
-    stack: list[Budget],
-    usages: UsageMap,
-    req: SpendRequest,
-    open_reservations: Collection[str] = (),
-) -> Decision:
-    reservation_id = _reservation_id(req)
-    if reservation_id in open_reservations:
-        raise InvalidSpendRequest(f"Reservation {reservation_id!r} is already open")
-    _require_units(req.estimate, "estimate")
+def check_stack(stack: list[Budget], usages: UsageMap, req: SpendRequest) -> Decision:
+    reservation_id = validate_spend_request(req)
     pinned = SpendRequest(req.estimate, req.run_id, reservation_id)
     for budget in stack:
         decision = check(budget, usages.get(budget.id, empty_usage()), pinned)
         if not decision.ok:
             return decision
-    return Decision(ok=True, reservation=Reservation(reservation_id, dict(req.estimate)))
+    return Decision(ok=True, reservation=_new_reservation(reservation_id, req.estimate))
+
+
+def find_replay(open_reservations: Iterable[Reservation], req: SpendRequest) -> Decision | None:
+    reservation_id = validate_spend_request(req)
+    for held in open_reservations:
+        if held.id != reservation_id:
+            continue
+        if held.token is None or dict(held.estimate) != dict(req.estimate):
+            raise InvalidSpendRequest(
+                f"Reservation {reservation_id!r} is already open with a different estimate"
+            )
+        return Decision(ok=True, reservation=held)
+    return None
+
+
+def holds(open_reservations: Iterable[Reservation], reservation: Reservation) -> bool:
+    return any(
+        held.id == reservation.id and (held.token is None or held.token == reservation.token)
+        for held in open_reservations
+    )
 
 
 def reserve(usage: Usage, req: SpendRequest) -> Usage:
+    _require_units(req.estimate, "estimate")
     return Usage(
         cumulative=dict(usage.cumulative),
         concurrent=dict(usage.concurrent),
@@ -117,7 +142,7 @@ def reserve(usage: Usage, req: SpendRequest) -> Usage:
 
 
 def settle(usage: Usage, reservation: Reservation, actual: Spend) -> Usage:
-    _require_units(actual, "actual spend")
+    validate_settlement(reservation, actual)
     cumulative = dict(usage.cumulative)
     for dimension, amount in actual.items():
         cumulative[dimension] = cumulative.get(dimension, 0) + amount
@@ -130,6 +155,7 @@ def settle(usage: Usage, reservation: Reservation, actual: Spend) -> Usage:
 
 
 def release(usage: Usage, reservation: Reservation) -> Usage:
+    validate_settlement(reservation)
     return Usage(
         cumulative=dict(usage.cumulative),
         concurrent=dict(usage.concurrent),
@@ -165,6 +191,102 @@ def release_stack(stack: list[Budget], usages: UsageMap, reservation: Reservatio
 
 def canonicalize(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=_json_default)
+
+
+def spend_request_to_wire(req: SpendRequest) -> dict[str, Any]:
+    row: dict[str, Any] = {"estimate": dict(req.estimate)}
+    if req.run_id is not None:
+        row["runId"] = req.run_id
+    if req.reservation_id is not None:
+        row["reservationId"] = req.reservation_id
+    return row
+
+
+def spend_request_from_wire(row: Mapping[str, Any]) -> SpendRequest:
+    return SpendRequest(
+        estimate=dict(row["estimate"]),
+        run_id=row.get("runId", row.get("run_id")),
+        reservation_id=row.get("reservationId", row.get("reservation_id")),
+    )
+
+
+def reservation_to_wire(reservation: Reservation) -> dict[str, Any]:
+    row: dict[str, Any] = {"id": reservation.id, "estimate": dict(reservation.estimate)}
+    if reservation.token is not None:
+        row["token"] = reservation.token
+    return row
+
+
+def reservation_from_wire(row: object) -> Reservation:
+    if isinstance(row, Reservation):
+        return row
+    if isinstance(row, str):
+        return Reservation(id=row, estimate={})
+    if not isinstance(row, Mapping):
+        raise TypeError("Reservation value must be an object")
+    row = cast(Mapping[str, Any], row)
+    token = row.get("token")
+    return Reservation(
+        id=str(row["id"]),
+        estimate=dict(row["estimate"]),
+        token=None if token is None else str(token),
+    )
+
+
+def decision_to_wire(decision: Decision) -> dict[str, Any]:
+    if decision.ok:
+        assert decision.reservation is not None
+        return {"ok": True, "reservation": reservation_to_wire(decision.reservation)}
+    assert decision.breach is not None
+    breach = decision.breach
+    return {
+        "ok": False,
+        "breach": {
+            "budgetId": breach.budget_id,
+            "layer": breach.layer,
+            "dimension": breach.dimension,
+            "limit": breach.limit,
+            "wouldBe": breach.would_be,
+        },
+    }
+
+
+def decision_from_wire(row: object) -> Decision:
+    if isinstance(row, Decision):
+        return row
+    if not isinstance(row, Mapping):
+        raise TypeError("Decision value must be an object")
+    row = cast(Mapping[str, Any], row)
+    if row.get("ok") is True:
+        return Decision(ok=True, reservation=reservation_from_wire(row.get("reservation")))
+    breach = row.get("breach")
+    if isinstance(breach, Breach):
+        return Decision(ok=False, breach=breach)
+    if not isinstance(breach, Mapping):
+        raise TypeError("Breach value must be an object")
+    breach = cast(Mapping[str, Any], breach)
+    return Decision(
+        ok=False,
+        breach=Breach(
+            budget_id=str(breach.get("budgetId", breach.get("budget_id"))),
+            layer=str(breach["layer"]),
+            dimension=str(breach["dimension"]),
+            limit=_wire_integer(breach["limit"]),
+            would_be=_wire_integer(breach.get("wouldBe", breach.get("would_be"))),
+        ),
+    )
+
+
+def _wire_integer(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError("Value must be an integer")
+    if isinstance(value, float) and not value.is_integer():
+        raise TypeError("Value must be an integer")
+    return int(value)
+
+
+def _new_reservation(reservation_id: str, estimate: Spend) -> Reservation:
+    return Reservation(reservation_id, dict(estimate), uuid.uuid4().hex)
 
 
 def _reservation_id(req: SpendRequest) -> str:

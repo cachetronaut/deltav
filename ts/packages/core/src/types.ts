@@ -32,6 +32,7 @@ export interface SpendRequest {
 export interface Reservation {
   readonly id: ReservationId;
   readonly estimate: Spend;
+  readonly token?: string;
 }
 
 export interface Breach {

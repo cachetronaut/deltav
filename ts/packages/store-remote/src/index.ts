@@ -1,11 +1,13 @@
-import type {
-  BudgetStack,
-  BudgetStore,
-  Decision,
-  Reservation,
-  Spend,
-  SpendRequest,
-  UsageMap,
+import {
+  type BudgetStack,
+  type BudgetStore,
+  type Decision,
+  type Reservation,
+  type Spend,
+  type SpendRequest,
+  type UsageMap,
+  validateSettlement,
+  validateSpendRequest,
 } from '@delta-v/core';
 
 export interface RemoteBudgetStoreOptions {
@@ -28,14 +30,17 @@ export class RemoteBudgetStore implements BudgetStore {
   }
 
   async tryReserve(stackId: string, request: SpendRequest): Promise<Decision> {
+    validateSpendRequest(request);
     return this.post('/budget/try-reserve', { stackId, request });
   }
 
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
+    validateSettlement(reservation, actual);
     await this.post('/budget/settle', { stackId, reservation, actual });
   }
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
+    validateSettlement(reservation);
     await this.post('/budget/release', { stackId, reservation });
   }
 

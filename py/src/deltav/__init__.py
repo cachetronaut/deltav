@@ -13,12 +13,16 @@ from .core import (
     check,
     check_stack,
     empty_usage,
+    find_replay,
+    holds,
     release,
     release_stack,
     reserve,
     reserve_stack,
     settle,
     settle_stack,
+    validate_settlement,
+    validate_spend_request,
 )
 from .store_convex import ConvexBudgetStore, create_budget_operations
 from .store_local import InMemoryBudgetStore
@@ -46,10 +50,14 @@ __all__ = [
     "check_stack",
     "create_budget_operations",
     "empty_usage",
+    "find_replay",
+    "holds",
     "release",
     "release_stack",
     "reserve",
     "reserve_stack",
     "settle",
     "settle_stack",
+    "validate_settlement",
+    "validate_spend_request",
 ]

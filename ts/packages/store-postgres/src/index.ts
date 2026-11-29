@@ -3,7 +3,9 @@ import {
   type BudgetStore,
   checkStack,
   type Decision,
-  defaultDimensions,
+  findReplay,
+  holds,
+  openReservation,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -42,7 +44,7 @@ export interface PostgresBudgetStoreOptions extends DriverBudgetStoreOptions {
 interface PersistedStackState extends Row {
   readonly stack: BudgetStack;
   readonly usages: UsageMap;
-  readonly openReservations: readonly string[];
+  readonly openReservations: readonly (string | Reservation)[];
 }
 
 export class DriverBudgetStore implements BudgetStore {
@@ -60,13 +62,11 @@ export class DriverBudgetStore implements BudgetStore {
 
   async tryReserve(stackId: string, req: SpendRequest): Promise<Decision> {
     return this.cas<Decision>(stackId, (state) => {
-      const decision = checkStack(
-        state.stack,
-        state.usages,
-        req,
-        defaultDimensions,
-        state.openReservations,
-      );
+      const replay = findReplay(state.openReservations, req);
+      if (replay !== undefined) {
+        return { result: replay, next: state };
+      }
+      const decision = checkStack(state.stack, state.usages, req);
       if (!decision.ok) {
         return { result: decision, next: state };
       }
@@ -75,7 +75,7 @@ export class DriverBudgetStore implements BudgetStore {
         next: {
           ...state,
           usages: reserveStack(state.stack, state.usages, req),
-          openReservations: [...state.openReservations, decision.reservation.id],
+          openReservations: [...state.openReservations, decision.reservation],
         },
       };
     });
@@ -83,7 +83,7 @@ export class DriverBudgetStore implements BudgetStore {
 
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
     await this.cas(stackId, (state) => {
-      if (!state.openReservations.includes(reservation.id)) {
+      if (!holds(state.openReservations, reservation)) {
         return { result: undefined, next: state };
       }
       return {
@@ -91,7 +91,9 @@ export class DriverBudgetStore implements BudgetStore {
         next: {
           ...state,
           usages: settleStack(state.stack, state.usages, reservation, actual),
-          openReservations: state.openReservations.filter((id) => id !== reservation.id),
+          openReservations: state.openReservations.filter(
+            (held) => openReservation(held).id !== reservation.id,
+          ),
         },
       };
     });
@@ -99,7 +101,7 @@ export class DriverBudgetStore implements BudgetStore {
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
     await this.cas(stackId, (state) => {
-      if (!state.openReservations.includes(reservation.id)) {
+      if (!holds(state.openReservations, reservation)) {
         return { result: undefined, next: state };
       }
       return {
@@ -107,7 +109,9 @@ export class DriverBudgetStore implements BudgetStore {
         next: {
           ...state,
           usages: releaseStack(state.stack, state.usages, reservation),
-          openReservations: state.openReservations.filter((id) => id !== reservation.id),
+          openReservations: state.openReservations.filter(
+            (held) => openReservation(held).id !== reservation.id,
+          ),
         },
       };
     });
