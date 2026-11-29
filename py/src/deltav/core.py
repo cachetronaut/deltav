@@ -142,7 +142,7 @@ def find_open(
         if held.id != reservation.id:
             continue
         if held.token is None:
-            return _copy(reservation)
+            return Reservation(reservation.id, whole_units(reservation.estimate), None)
         if held.token == reservation.token:
             return _copy(held)
     return None

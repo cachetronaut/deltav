@@ -183,6 +183,21 @@ describe('reservation ids', () => {
     expect(findOpen(['job'], first)).toEqual(first);
   });
 
+  it('frees the last concurrent slot when it settles back to zero', () => {
+    const join = makeReservation({ active_agents: 1 }, 'join');
+    const leave = makeReservation({ active_agents: 0 }, 'leave');
+    const busy = settle(reserve(emptyUsage(), { estimate: join.estimate }), join, {
+      active_agents: 1,
+    });
+    const idle = settle(busy, leave, { active_agents: -1 });
+    expect(idle.concurrent.active_agents).toBeUndefined();
+    expect(
+      check(budget('budget_task', 'task', { active_agents: 1 }), idle, {
+        estimate: { active_agents: 1 },
+      }).ok,
+    ).toBe(true);
+  });
+
   it('keeps totals inside the safe integer range', () => {
     const big = { estimate: { cost: Number.MAX_SAFE_INTEGER } };
     const usage = reserve(emptyUsage(), big);

@@ -89,8 +89,10 @@ function numberAt(values: Readonly<Record<string, number>>, key: string): number
   return values[key] ?? 0;
 }
 
-function setIfNonZero(target: Record<string, number>, key: string, value: number): void {
-  if (value !== 0) {
+function setOrClear(target: Record<string, number>, key: string, value: number): void {
+  if (value === 0) {
+    delete target[key];
+  } else {
     target[key] = value;
   }
 }
@@ -272,13 +274,10 @@ export function settle(
           `actual spend ${JSON.stringify(dimension)} would take concurrency below zero`,
         );
       }
-      setIfNonZero(concurrent, dimension, next);
-      if (concurrent[dimension] === 0) {
-        delete concurrent[dimension];
-      }
+      setOrClear(concurrent, dimension, next);
       peak[dimension] = Math.max(numberAt(peak, dimension), next);
     } else {
-      setIfNonZero(cumulative, dimension, total(numberAt(cumulative, dimension), amount));
+      setOrClear(cumulative, dimension, total(numberAt(cumulative, dimension), amount));
     }
   }
 

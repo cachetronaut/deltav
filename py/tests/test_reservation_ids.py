@@ -20,6 +20,7 @@ from deltav import (
     check,
     create_budget_operations,
 )
+from deltav.core import reservation_from_wire
 
 
 def _initial() -> dict[str, tuple[list[Budget], dict]]:
@@ -189,3 +190,17 @@ def test_totals_beyond_the_shared_integer_range_are_rejected() -> None:
     with pytest.raises(InvalidSpendRequest):
         reserve(usage, SpendRequest({"cost": 2}))
     assert release(usage, Reservation("r", {"cost": 2**53 - 1})).reserved == {}
+
+
+def test_a_legacy_handle_with_whole_number_floats_still_releases() -> None:
+    from deltav import find_open
+
+    held = find_open([Reservation("reservation_1", {})], Reservation("r", {}))
+    assert held is None
+    legacy = find_open(
+        [reservation_from_wire("reservation_1")],
+        Reservation("reservation_1", cast(Any, {"cost": 10.0})),
+    )
+    assert legacy is not None
+    assert legacy.estimate == {"cost": 10}
+    assert type(legacy.estimate["cost"]) is int
