@@ -16,6 +16,8 @@ from deltav import (
     InvalidSpendRequest,
     Reservation,
     SpendRequest,
+    Usage,
+    check,
     create_budget_operations,
 )
 
@@ -137,3 +139,25 @@ def test_convex_client_validates_before_calling_the_driver(client: Any) -> None:
     with pytest.raises(InvalidSpendRequest):
         asyncio.run(store.release("default", Reservation("r", cast(Any, {"cost": -1}))))
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_missing_actual_spend_leaves_the_reservation_open_on_an_empty_stack() -> None:
+    store = InMemoryBudgetStore({"empty": ([], {})})
+    request = SpendRequest({"cost": 1}, reservation_id="job")
+    decision = await store.try_reserve("empty", request)
+    assert decision.reservation is not None
+
+    with pytest.raises(InvalidSpendRequest):
+        await store.settle("empty", decision.reservation, cast(Any, None))
+
+    assert await store.try_reserve("empty", request) == decision
+
+
+def test_amounts_beyond_the_shared_integer_range_are_rejected() -> None:
+    with pytest.raises(InvalidSpendRequest):
+        check(
+            Budget(id="b", layer="task", limits={"cost": 10}),
+            Usage(),
+            SpendRequest({"cost": 2**53}),
+        )

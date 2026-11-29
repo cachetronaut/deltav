@@ -21,6 +21,7 @@ from .core import (
     reserve_stack,
     settle,
     settle_stack,
+    validate_release,
     validate_settlement,
     validate_spend_request,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "reserve_stack",
     "settle",
     "settle_stack",
+    "validate_release",
     "validate_settlement",
     "validate_spend_request",
 ]

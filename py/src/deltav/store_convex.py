@@ -30,6 +30,7 @@ from .core import (
     settle_stack,
     spend_request_from_wire,
     spend_request_to_wire,
+    validate_release,
     validate_settlement,
     validate_spend_request,
 )
@@ -87,7 +88,7 @@ class ConvexBudgetStore:
         )
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
-        validate_settlement(reservation)
+        validate_release(reservation)
         await self._driver.call(
             self._operations["release"],
             {"stackId": stack_id, "reservation": reservation_to_wire(reservation)},

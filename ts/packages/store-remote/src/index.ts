@@ -7,6 +7,7 @@ import {
   type Spend,
   type SpendRequest,
   type UsageMap,
+  validateRelease,
   validateSettlement,
   validateSpendRequest,
 } from '@delta-v/core';
@@ -41,7 +42,7 @@ export class RemoteBudgetStore implements BudgetStore {
   }
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
-    validateSettlement(reservation);
+    validateRelease(reservation);
     await this.post('/budget/release', { stackId, reservation });
   }
 

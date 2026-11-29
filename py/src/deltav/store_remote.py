@@ -15,6 +15,7 @@ from .core import (
     decision_from_wire,
     reservation_to_wire,
     spend_request_to_wire,
+    validate_release,
     validate_settlement,
     validate_spend_request,
 )
@@ -61,7 +62,7 @@ class RemoteBudgetStore:
         )
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
-        validate_settlement(reservation)
+        validate_release(reservation)
         await self.request(
             "POST",
             "/budget/release",

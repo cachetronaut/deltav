@@ -2,6 +2,7 @@ import {
   type BudgetStack,
   type BudgetStore,
   checkStack,
+  copyReservation,
   type Decision,
   findOpen,
   findReplay,
@@ -75,7 +76,7 @@ export class DriverBudgetStore implements BudgetStore {
         next: {
           ...state,
           usages: reserveStack(state.stack, state.usages, req),
-          openReservations: [...state.openReservations, decision.reservation],
+          openReservations: [...state.openReservations, copyReservation(decision.reservation)],
         },
       };
     });

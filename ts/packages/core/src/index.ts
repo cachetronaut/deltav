@@ -16,6 +16,7 @@ export {
   reserveStack,
   settle,
   settleStack,
+  validateRelease,
   validateSettlement,
   validateSpendRequest,
 } from './core.js';

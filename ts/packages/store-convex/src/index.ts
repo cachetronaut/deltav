@@ -2,6 +2,7 @@ import {
   type BudgetStack,
   type BudgetStore,
   checkStack,
+  copyReservation,
   type Decision,
   defaultDimensions,
   findOpen,
@@ -14,6 +15,7 @@ import {
   type SpendRequest,
   settleStack,
   type UsageMap,
+  validateRelease,
   validateSettlement,
   validateSpendRequest,
 } from '@delta-v/core';
@@ -95,7 +97,7 @@ export class ConvexBudgetStore implements BudgetStore {
   }
 
   async release(stackId: string, reservation: Reservation): Promise<void> {
-    validateSettlement(reservation);
+    validateRelease(reservation);
     await this.driver.call(this.operations.release, {
       stackId,
       reservation,
@@ -153,7 +155,7 @@ export function createBudgetOperations(
         state.stacks.set(stackId, {
           ...current,
           usages: reserveStack(current.stack, current.usages, req),
-          openReservations: [...current.openReservations, decision.reservation],
+          openReservations: [...current.openReservations, copyReservation(decision.reservation)],
         });
         return decision as unknown as JsonValue;
       },

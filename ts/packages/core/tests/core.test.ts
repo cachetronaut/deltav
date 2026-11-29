@@ -183,6 +183,16 @@ describe('reservation ids', () => {
     expect(findOpen(['job'], first)).toEqual(first);
   });
 
+  it('requires actual spend and keeps concurrency at or above zero', () => {
+    const reservation = makeReservation({ active_agents: 0 }, 'leave');
+    expect(() =>
+      settleStack([], {}, reservation, undefined as unknown as Record<string, number>),
+    ).toThrow(InvalidSpendRequestError);
+    expect(() => settle(emptyUsage(), reservation, { active_agents: -2 })).toThrow(
+      InvalidSpendRequestError,
+    );
+  });
+
   it('validates a settlement before an empty stack would skip it', () => {
     const reservation = makeReservation({ cost: 1 }, 'job');
     expect(() => settleStack([], {}, reservation, { cost: Number.NaN })).toThrow(

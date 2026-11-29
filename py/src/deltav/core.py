@@ -55,6 +55,7 @@ class Decision:
 
 
 UsageMap = dict[str, Usage]
+MAX_UNITS = 2**53 - 1
 
 
 class InvalidSpendRequest(ValueError):
@@ -79,15 +80,18 @@ def validate_spend_request(req: SpendRequest) -> str:
     return reservation_id
 
 
+def validate_release(reservation: Reservation) -> None:
+    _require_units(reservation.estimate, "reservation estimate")
+
+
 def validate_settlement(
     reservation: Reservation,
-    actual: Spend | None = None,
+    actual: Spend,
     *,
     allow_negative_actual: bool = False,
 ) -> None:
-    _require_units(reservation.estimate, "reservation estimate")
-    if actual is not None:
-        _require_units(actual, "actual spend", allow_negative=allow_negative_actual)
+    validate_release(reservation)
+    _require_units(actual, "actual spend", allow_negative=allow_negative_actual)
 
 
 def check(budget: Budget, usage: Usage, req: SpendRequest) -> Decision:
@@ -166,7 +170,7 @@ def settle(usage: Usage, reservation: Reservation, actual: Spend) -> Usage:
 
 
 def release(usage: Usage, reservation: Reservation) -> Usage:
-    validate_settlement(reservation)
+    validate_release(reservation)
     return Usage(
         cumulative=dict(usage.cumulative),
         concurrent=dict(usage.concurrent),
@@ -196,7 +200,7 @@ def settle_stack(
 
 
 def release_stack(stack: list[Budget], usages: UsageMap, reservation: Reservation) -> UsageMap:
-    validate_settlement(reservation)
+    validate_release(reservation)
     next_usages = dict(usages)
     for budget in stack:
         next_usages[budget.id] = release(next_usages.get(budget.id, empty_usage()), reservation)
@@ -325,6 +329,8 @@ def _require_units(
             raise InvalidSpendRequest(f"{label} has a dimension that is not a non-empty string")
         if isinstance(amount, bool) or not isinstance(amount, int):
             raise InvalidSpendRequest(f"{label} {dimension!r} must be an integer, got {amount!r}")
+        if abs(amount) > MAX_UNITS:
+            raise InvalidSpendRequest(f"{label} {dimension!r} must be at most {MAX_UNITS}")
         if amount < 0 and not allow_negative:
             raise InvalidSpendRequest(f"{label} {dimension!r} must not be negative, got {amount}")
 

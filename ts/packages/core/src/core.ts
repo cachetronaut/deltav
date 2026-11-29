@@ -113,20 +113,22 @@ export function validateSpendRequest(req: SpendRequest): ReservationId {
   return id;
 }
 
+export function validateRelease(reservation: Reservation): void {
+  requireUnits(reservation.estimate, 'reservation estimate');
+}
+
 export function validateSettlement(
   reservation: Reservation,
-  actual?: Spend,
+  actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
   allowNegativeActual = false,
 ): void {
-  requireUnits(reservation.estimate, 'reservation estimate');
-  if (actual !== undefined) {
-    requireUnits(
-      actual,
-      'actual spend',
-      allowNegativeActual ? () => true : releasesConcurrency(dimensions),
-    );
-  }
+  validateRelease(reservation);
+  requireUnits(
+    actual,
+    'actual spend',
+    allowNegativeActual ? () => true : releasesConcurrency(dimensions),
+  );
 }
 
 export function openReservation(value: ReservationId | Reservation): Reservation {
@@ -257,6 +259,11 @@ export function settle(
     const kind = dimensionKind(dimension, dimensions);
     if (kind === 'concurrent') {
       const next = numberAt(concurrent, dimension) + amount;
+      if (next < 0) {
+        throw new InvalidSpendRequestError(
+          `actual spend ${JSON.stringify(dimension)} would take concurrency below zero`,
+        );
+      }
       setIfNonZero(concurrent, dimension, next);
       if (concurrent[dimension] === 0) {
         delete concurrent[dimension];
@@ -276,7 +283,7 @@ export function settle(
 }
 
 export function release(usage: Usage, reservation: Reservation): Usage {
-  validateSettlement(reservation);
+  validateRelease(reservation);
   return {
     ...usage,
     reserved: addDelta(usage.reserved, negate(reservation.estimate)),
@@ -334,7 +341,7 @@ export function releaseStack(
   usages: UsageMap,
   reservation: Reservation,
 ): UsageMap {
-  validateSettlement(reservation);
+  validateRelease(reservation);
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = release(next[budget.id] ?? emptyUsage(), reservation);
