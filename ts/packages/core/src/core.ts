@@ -6,20 +6,93 @@ import type {
   Dimension,
   Forecast,
   Reservation,
+  ReservationId,
   Spend,
   SpendRequest,
   Usage,
   UsageMap,
 } from './types.js';
 
-let nextReservationSeq = 1;
+export class InvalidSpendRequestError extends Error {
+  override readonly name = 'InvalidSpendRequestError';
+}
+
+function requireUnits(
+  values: unknown,
+  label: string,
+  mayDecrease: (dimension: string) => boolean = () => false,
+): void {
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+    throw new InvalidSpendRequestError(`${label} must be a mapping of dimension to amount`);
+  }
+  for (const [dimension, amount] of Object.entries(values)) {
+    if (dimension === '') {
+      throw new InvalidSpendRequestError(`${label} has an empty dimension name`);
+    }
+    if (typeof amount !== 'number' || !Number.isSafeInteger(amount)) {
+      throw new InvalidSpendRequestError(
+        `${label} ${JSON.stringify(dimension)} must be an integer, got ${String(amount)}`,
+      );
+    }
+    if (amount < 0 && !mayDecrease(dimension)) {
+      throw new InvalidSpendRequestError(
+        `${label} ${JSON.stringify(dimension)} must not be negative, got ${amount}`,
+      );
+    }
+  }
+}
+
+function total(...amounts: number[]): number {
+  const sum = amounts.reduce((left, right) => left + right, 0);
+  if (!Number.isSafeInteger(sum)) {
+    throw new InvalidSpendRequestError(`Spend total ${sum} leaves the safe integer range`);
+  }
+  return sum;
+}
+
+function releasesConcurrency(dimensions: readonly Dimension[]): (dimension: string) => boolean {
+  return (dimension) => dimensionKind(dimension, dimensions) === 'concurrent';
+}
+
+function randomHex(): string {
+  return globalThis.crypto.randomUUID().replaceAll('-', '');
+}
+
+function generatedReservationId(): ReservationId {
+  return `reservation_${randomHex()}`;
+}
+
+function newReservation(id: ReservationId, estimate: Spend): Reservation {
+  return { id, estimate: { ...estimate }, token: randomHex() };
+}
+
+function sameSpend(left: Spend, right: Spend): boolean {
+  const leftKeys = Object.keys(left);
+  return (
+    leftKeys.length === Object.keys(right).length &&
+    leftKeys.every((key) => Object.hasOwn(right, key) && left[key] === right[key])
+  );
+}
+
+function reservationIdOf(req: SpendRequest): ReservationId {
+  const id: unknown = req.reservationId;
+  if (id === undefined) {
+    return generatedReservationId();
+  }
+  if (typeof id !== 'string' || id.trim() === '') {
+    throw new InvalidSpendRequestError('Reservation id must be a non-empty string');
+  }
+  return id;
+}
 
 function numberAt(values: Readonly<Record<string, number>>, key: string): number {
   return values[key] ?? 0;
 }
 
-function setIfNonZero(target: Record<string, number>, key: string, value: number): void {
-  if (value !== 0) {
+function setOrClear(target: Record<string, number>, key: string, value: number): void {
+  if (value === 0) {
+    delete target[key];
+  } else {
     target[key] = value;
   }
 }
@@ -27,7 +100,7 @@ function setIfNonZero(target: Record<string, number>, key: string, value: number
 function addDelta(values: Readonly<Record<string, number>>, delta: Spend): Record<string, number> {
   const next: Record<string, number> = { ...values };
   for (const [dimension, amount] of Object.entries(delta)) {
-    const value = numberAt(next, dimension) + amount;
+    const value = total(numberAt(next, dimension), amount);
     if (value === 0) {
       delete next[dimension];
     } else {
@@ -37,17 +110,84 @@ function addDelta(values: Readonly<Record<string, number>>, delta: Spend): Recor
   return next;
 }
 
-function reservationId(): string {
-  const id = `reservation_${nextReservationSeq}`;
-  nextReservationSeq += 1;
+export function makeReservation(
+  estimate: Spend,
+  id: ReservationId = generatedReservationId(),
+): Reservation {
+  return newReservation(validateSpendRequest({ estimate, reservationId: id }), estimate);
+}
+
+export function validateSpendRequest(req: SpendRequest): ReservationId {
+  const id = reservationIdOf(req);
+  requireUnits(req.estimate, 'estimate');
   return id;
 }
 
-export function makeReservation(estimate: Spend): Reservation {
-  return {
-    id: reservationId(),
-    estimate: { ...estimate },
-  };
+export function validateRelease(reservation: Reservation): void {
+  requireUnits(reservation.estimate, 'reservation estimate');
+}
+
+export function validateSettlement(
+  reservation: Reservation,
+  actual: Spend,
+  dimensions: readonly Dimension[] = defaultDimensions,
+  allowNegativeActual = false,
+): void {
+  validateRelease(reservation);
+  requireUnits(
+    actual,
+    'actual spend',
+    allowNegativeActual ? () => true : releasesConcurrency(dimensions),
+  );
+}
+
+export function openReservation(value: ReservationId | Reservation): Reservation {
+  return typeof value === 'string' ? { id: value, estimate: {} } : value;
+}
+
+export function findReplay(
+  open: Iterable<ReservationId | Reservation>,
+  req: SpendRequest,
+): Decision | undefined {
+  const id = validateSpendRequest(req);
+  for (const value of open) {
+    const held = openReservation(value);
+    if (held.id !== id) {
+      continue;
+    }
+    if (held.token === undefined || !sameSpend(held.estimate, req.estimate)) {
+      throw new InvalidSpendRequestError(
+        `Reservation ${JSON.stringify(id)} is already open with a different estimate`,
+      );
+    }
+    return { ok: true, reservation: copyReservation(held) };
+  }
+  return undefined;
+}
+
+export function findOpen(
+  open: Iterable<ReservationId | Reservation>,
+  reservation: Reservation,
+): Reservation | undefined {
+  for (const value of open) {
+    const held = openReservation(value);
+    if (held.id !== reservation.id) {
+      continue;
+    }
+    if (held.token === undefined) {
+      return copyReservation(reservation);
+    }
+    if (held.token === reservation.token) {
+      return copyReservation(held);
+    }
+  }
+  return undefined;
+}
+
+export function copyReservation(reservation: Reservation): Reservation {
+  return reservation.token === undefined
+    ? { id: reservation.id, estimate: { ...reservation.estimate } }
+    : { id: reservation.id, estimate: { ...reservation.estimate }, token: reservation.token };
 }
 
 export function emptyUsage(_dimensions: readonly Dimension[] = defaultDimensions): Usage {
@@ -65,29 +205,19 @@ export function check(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
+  const id = validateSpendRequest(req);
+  requireUnits(budget.limits, `limits of budget ${JSON.stringify(budget.id)}`);
   for (const [dimension, amount] of Object.entries(req.estimate)) {
     const limit = budget.limits[dimension];
     if (limit === undefined) {
       continue;
     }
     const kind = dimensionKind(dimension, dimensions);
-    if (kind === 'cumulative' && amount < 0) {
-      return {
-        ok: false,
-        breach: {
-          budgetId: budget.id,
-          layer: budget.layer,
-          dimension,
-          limit: 0,
-          wouldBe: amount,
-        },
-      };
-    }
     const base =
       kind === 'concurrent'
         ? numberAt(usage.concurrent, dimension)
         : numberAt(usage.cumulative, dimension);
-    const wouldBe = base + numberAt(usage.reserved, dimension) + amount;
+    const wouldBe = total(base, numberAt(usage.reserved, dimension), amount);
     if (wouldBe > limit) {
       return {
         ok: false,
@@ -113,10 +243,11 @@ export function check(
       };
     }
   }
-  return { ok: true, reservation: makeReservation(req.estimate) };
+  return { ok: true, reservation: newReservation(id, req.estimate) };
 }
 
 export function reserve(usage: Usage, req: SpendRequest): Usage {
+  requireUnits(req.estimate, 'estimate');
   return {
     ...usage,
     reserved: addDelta(usage.reserved, req.estimate),
@@ -129,6 +260,7 @@ export function settle(
   actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Usage {
+  validateSettlement(reservation, actual, dimensions);
   const cumulative: Record<string, number> = { ...usage.cumulative };
   const concurrent: Record<string, number> = { ...usage.concurrent };
   const peak: Record<string, number> = { ...usage.peak };
@@ -136,14 +268,16 @@ export function settle(
   for (const [dimension, amount] of Object.entries(actual)) {
     const kind = dimensionKind(dimension, dimensions);
     if (kind === 'concurrent') {
-      const next = numberAt(concurrent, dimension) + amount;
-      setIfNonZero(concurrent, dimension, next);
-      if (concurrent[dimension] === 0) {
-        delete concurrent[dimension];
+      const next = total(numberAt(concurrent, dimension), amount);
+      if (next < 0) {
+        throw new InvalidSpendRequestError(
+          `actual spend ${JSON.stringify(dimension)} would take concurrency below zero`,
+        );
       }
+      setOrClear(concurrent, dimension, next);
       peak[dimension] = Math.max(numberAt(peak, dimension), next);
     } else {
-      setIfNonZero(cumulative, dimension, numberAt(cumulative, dimension) + amount);
+      setOrClear(cumulative, dimension, total(numberAt(cumulative, dimension), amount));
     }
   }
 
@@ -156,6 +290,7 @@ export function settle(
 }
 
 export function release(usage: Usage, reservation: Reservation): Usage {
+  validateRelease(reservation);
   return {
     ...usage,
     reserved: addDelta(usage.reserved, negate(reservation.estimate)),
@@ -168,18 +303,19 @@ export function checkStack(
   req: SpendRequest,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): Decision {
-  let reservation: Reservation | undefined;
+  const id = validateSpendRequest(req);
+  const pinned: SpendRequest = { ...req, reservationId: id };
   for (const budget of stack) {
-    const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), req, dimensions);
+    const decision = check(budget, usages[budget.id] ?? emptyUsage(dimensions), pinned, dimensions);
     if (!decision.ok) {
       return decision;
     }
-    reservation = decision.reservation;
   }
-  return { ok: true, reservation: reservation ?? makeReservation(req.estimate) };
+  return { ok: true, reservation: newReservation(id, req.estimate) };
 }
 
 export function reserveStack(stack: BudgetStack, usages: UsageMap, req: SpendRequest): UsageMap {
+  requireUnits(req.estimate, 'estimate');
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = reserve(next[budget.id] ?? emptyUsage(), req);
@@ -194,6 +330,7 @@ export function settleStack(
   actual: Spend,
   dimensions: readonly Dimension[] = defaultDimensions,
 ): UsageMap {
+  validateSettlement(reservation, actual, dimensions);
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = settle(
@@ -211,6 +348,7 @@ export function releaseStack(
   usages: UsageMap,
   reservation: Reservation,
 ): UsageMap {
+  validateRelease(reservation);
   const next: Record<string, Usage> = { ...usages };
   for (const budget of stack) {
     next[budget.id] = release(next[budget.id] ?? emptyUsage(), reservation);

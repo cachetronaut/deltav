@@ -25,12 +25,14 @@ export type Spend = Readonly<Record<string, number>>;
 
 export interface SpendRequest {
   readonly runId?: RunId;
+  readonly reservationId?: ReservationId;
   readonly estimate: Spend;
 }
 
 export interface Reservation {
   readonly id: ReservationId;
   readonly estimate: Spend;
+  readonly token?: string;
 }
 
 export interface Breach {

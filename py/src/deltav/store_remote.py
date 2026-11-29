@@ -4,7 +4,21 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import cast
 
-from .core import Breach, Budget, Decision, Reservation, Spend, SpendRequest, Usage, UsageMap
+from .core import (
+    Budget,
+    Decision,
+    Reservation,
+    Spend,
+    SpendRequest,
+    Usage,
+    UsageMap,
+    decision_from_wire,
+    reservation_to_wire,
+    spend_request_to_wire,
+    validate_release,
+    validate_settlement,
+    validate_spend_request,
+)
 
 HttpRequest = Callable[[str, str, object | None], Awaitable[object]]
 
@@ -27,21 +41,32 @@ class RemoteBudgetStore:
         )
 
     async def try_reserve(self, stack_id: str, req: SpendRequest) -> Decision:
+        validate_spend_request(req)
         body = await self.request(
-            "POST", "/budget/try-reserve", {"stackId": stack_id, "request": req}
+            "POST",
+            "/budget/try-reserve",
+            {"stackId": stack_id, "request": spend_request_to_wire(req)},
         )
-        return _decision(body)
+        return decision_from_wire(body)
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
+        validate_settlement(reservation, actual, allow_negative_actual=True)
         await self.request(
             "POST",
             "/budget/settle",
-            {"stackId": stack_id, "reservation": reservation, "actual": actual},
+            {
+                "stackId": stack_id,
+                "reservation": reservation_to_wire(reservation),
+                "actual": dict(actual),
+            },
         )
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
+        validate_release(reservation)
         await self.request(
-            "POST", "/budget/release", {"stackId": stack_id, "reservation": reservation}
+            "POST",
+            "/budget/release",
+            {"stackId": stack_id, "reservation": reservation_to_wire(reservation)},
         )
 
     async def snapshot(self, stack_id: str) -> UsageMap:
@@ -86,41 +111,6 @@ def _usage_map(value: object) -> UsageMap:
     return {str(key): _usage(item) for key, item in value_map.items()}
 
 
-def _decision(value: object) -> Decision:
-    if isinstance(value, Decision):
-        return value
-    if not isinstance(value, dict):
-        raise TypeError("Decision value must be an object")
-    value_map = cast(dict[str, object], value)
-    if value_map.get("ok") is True:
-        return Decision(ok=True, reservation=_reservation(value_map.get("reservation")))
-    return Decision(ok=False, breach=_breach(value_map.get("breach")))
-
-
-def _reservation(value: object) -> Reservation:
-    if isinstance(value, Reservation):
-        return value
-    if not isinstance(value, dict):
-        raise TypeError("Reservation value must be an object")
-    value_map = cast(dict[str, object], value)
-    return Reservation(id=str(value_map["id"]), estimate=_spend(value_map["estimate"]))
-
-
-def _breach(value: object) -> Breach:
-    if isinstance(value, Breach):
-        return value
-    if not isinstance(value, dict):
-        raise TypeError("Breach value must be an object")
-    value_map = cast(dict[str, object], value)
-    return Breach(
-        budget_id=str(value_map["budget_id"]),
-        layer=str(value_map["layer"]),
-        dimension=str(value_map["dimension"]),
-        limit=_number(value_map["limit"]),
-        would_be=_number(value_map["would_be"]),
-    )
-
-
 def _spend(value: object) -> Spend:
     if not isinstance(value, dict):
         raise TypeError("Spend value must be an object")
@@ -134,7 +124,9 @@ def _list(value: object) -> list[object]:
     return cast(list[object], value)
 
 
-def _number(value: object) -> float:
-    if not isinstance(value, int | float):
-        raise TypeError("Value must be numeric")
-    return float(value)
+def _number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError("Value must be an integer")
+    if isinstance(value, float) and not value.is_integer():
+        raise TypeError("Value must be an integer")
+    return int(value)

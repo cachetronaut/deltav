@@ -23,9 +23,14 @@ from .core import (
     Usage,
     UsageMap,
     check_stack,
+    find_open,
+    find_replay,
     release_stack,
+    reservation_from_wire,
+    reservation_to_wire,
     reserve_stack,
     settle_stack,
+    whole_units,
 )
 
 TABLE = "budget_stacks"
@@ -49,6 +54,10 @@ class DriverBudgetStore:
 
     async def try_reserve(self, stack_id: str, req: SpendRequest) -> Decision:
         def update(state: Row) -> tuple[Decision, Row]:
+            open_reservations = _open_reservations(state)
+            replay = find_replay(open_reservations, req)
+            if replay is not None:
+                return replay, state
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
             decision = check_stack(stack, usages, req)
@@ -57,7 +66,10 @@ class DriverBudgetStore:
             next_state = {
                 **state,
                 "usages": _usage_map_to_row(reserve_stack(stack, usages, req)),
-                "openReservations": [*state["openReservations"], decision.reservation.id],
+                "openReservations": [
+                    *state["openReservations"],
+                    reservation_to_wire(decision.reservation),
+                ],
             }
             return decision, next_state
 
@@ -65,16 +77,15 @@ class DriverBudgetStore:
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
         def update(state: Row) -> tuple[None, Row]:
-            if reservation.id not in state["openReservations"]:
+            held = find_open(_open_reservations(state), reservation)
+            if held is None:
                 return None, state
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
             next_state = {
                 **state,
-                "usages": _usage_map_to_row(settle_stack(stack, usages, reservation, actual)),
-                "openReservations": [
-                    item for item in state["openReservations"] if item != reservation.id
-                ],
+                "usages": _usage_map_to_row(settle_stack(stack, usages, held, actual)),
+                "openReservations": _without(state["openReservations"], reservation.id),
             }
             return None, next_state
 
@@ -82,16 +93,15 @@ class DriverBudgetStore:
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
         def update(state: Row) -> tuple[None, Row]:
-            if reservation.id not in state["openReservations"]:
+            held = find_open(_open_reservations(state), reservation)
+            if held is None:
                 return None, state
             stack = _row_to_stack(state)
             usages = _row_to_usage_map(state["usages"])
             next_state = {
                 **state,
-                "usages": _usage_map_to_row(release_stack(stack, usages, reservation)),
-                "openReservations": [
-                    item for item in state["openReservations"] if item != reservation.id
-                ],
+                "usages": _usage_map_to_row(release_stack(stack, usages, held)),
+                "openReservations": _without(state["openReservations"], reservation.id),
             }
             return None, next_state
 
@@ -172,7 +182,7 @@ def _budget_to_row(budget: Budget) -> Row:
 
 
 def _row_to_budget(row: Row) -> Budget:
-    return Budget(id=row["id"], layer=row["layer"], limits=dict(row["limits"]))
+    return Budget(id=row["id"], layer=row["layer"], limits=whole_units(row["limits"]))
 
 
 def _usage_to_row(usage: Usage) -> Row:
@@ -186,10 +196,10 @@ def _usage_to_row(usage: Usage) -> Row:
 
 def _row_to_usage(row: Row) -> Usage:
     return Usage(
-        cumulative=dict(row["cumulative"]),
-        concurrent=dict(row["concurrent"]),
-        peak=dict(row["peak"]),
-        reserved=dict(row["reserved"]),
+        cumulative=whole_units(row["cumulative"]),
+        concurrent=whole_units(row["concurrent"]),
+        peak=whole_units(row["peak"]),
+        reserved=whole_units(row["reserved"]),
     )
 
 
@@ -203,3 +213,11 @@ def _row_to_usage_map(row: Any) -> UsageMap:
 
 def _row_to_stack(row: Row) -> list[Budget]:
     return [_row_to_budget(budget) for budget in deepcopy(row["stack"])]
+
+
+def _open_reservations(state: Row) -> list[Reservation]:
+    return [reservation_from_wire(item) for item in state["openReservations"]]
+
+
+def _without(open_rows: list[Any], reservation_id: str) -> list[Any]:
+    return [item for item in open_rows if reservation_from_wire(item).id != reservation_id]

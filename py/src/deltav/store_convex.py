@@ -19,9 +19,21 @@ from .core import (
     Usage,
     UsageMap,
     check_stack,
+    decision_from_wire,
+    decision_to_wire,
+    find_open,
+    find_replay,
     release_stack,
+    reservation_from_wire,
+    reservation_to_wire,
     reserve_stack,
     settle_stack,
+    spend_request_from_wire,
+    spend_request_to_wire,
+    validate_release,
+    validate_settlement,
+    validate_spend_request,
+    whole_units,
 )
 
 LOAD = "budget.load"
@@ -57,27 +69,30 @@ class ConvexBudgetStore:
         return _row_to_stack(result), _row_to_usage_map(result["usages"])
 
     async def try_reserve(self, stack_id: str, req: SpendRequest) -> Decision:
+        validate_spend_request(req)
         result = await self._driver.call(
             self._operations["try_reserve"],
-            {"stackId": stack_id, "req": _spend_request_to_row(req)},
+            {"stackId": stack_id, "req": spend_request_to_wire(req)},
         )
         assert isinstance(result, dict)
-        return _row_to_decision(result)
+        return decision_from_wire(result)
 
     async def settle(self, stack_id: str, reservation: Reservation, actual: Spend) -> None:
+        validate_settlement(reservation, actual, allow_negative_actual=True)
         await self._driver.call(
             self._operations["settle"],
             {
                 "stackId": stack_id,
-                "reservation": _reservation_to_row(reservation),
+                "reservation": reservation_to_wire(reservation),
                 "actual": actual,
             },
         )
 
     async def release(self, stack_id: str, reservation: Reservation) -> None:
+        validate_release(reservation)
         await self._driver.call(
             self._operations["release"],
-            {"stackId": stack_id, "reservation": _reservation_to_row(reservation)},
+            {"stackId": stack_id, "reservation": reservation_to_wire(reservation)},
         )
 
     async def snapshot(self, stack_id: str) -> UsageMap:
@@ -107,37 +122,39 @@ def create_budget_operations(initial: InitialState) -> list[ConvexStoreOperation
         assert isinstance(input_value, dict)
         stack_id = _stack_id_from(input_value)
         current = _require_stack(state, stack_id)
+        req = spend_request_from_wire(input_value["req"])
+        replay = find_replay(_open_reservations(current), req)
+        if replay is not None:
+            return decision_to_wire(replay)
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
-        decision = check_stack(stack, usages, _row_to_spend_request(input_value["req"]))
+        decision = check_stack(stack, usages, req)
         if not decision.ok or decision.reservation is None:
-            return _decision_to_row(decision)
+            return decision_to_wire(decision)
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(
-                reserve_stack(stack, usages, _row_to_spend_request(input_value["req"]))
-            ),
-            "openReservations": [*current["openReservations"], decision.reservation.id],
+            "usages": _usage_map_to_row(reserve_stack(stack, usages, req)),
+            "openReservations": [
+                *current["openReservations"],
+                reservation_to_wire(decision.reservation),
+            ],
         }
-        return _decision_to_row(decision)
+        return decision_to_wire(decision)
 
     async def settle(_ctx: ConvexOperationContext, input_value: JsonValue) -> JsonValue:
         assert isinstance(input_value, dict)
         stack_id = _stack_id_from(input_value)
         current = _require_stack(state, stack_id)
-        reservation = _row_to_reservation(input_value["reservation"])
-        if reservation.id not in current["openReservations"]:
+        reservation = reservation_from_wire(input_value["reservation"])
+        held = find_open(_open_reservations(current), reservation)
+        if held is None:
             return None
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(
-                settle_stack(stack, usages, reservation, input_value["actual"])
-            ),
-            "openReservations": [
-                item for item in current["openReservations"] if item != reservation.id
-            ],
+            "usages": _usage_map_to_row(settle_stack(stack, usages, held, input_value["actual"])),
+            "openReservations": _without(current["openReservations"], reservation.id),
         }
         return None
 
@@ -145,17 +162,16 @@ def create_budget_operations(initial: InitialState) -> list[ConvexStoreOperation
         assert isinstance(input_value, dict)
         stack_id = _stack_id_from(input_value)
         current = _require_stack(state, stack_id)
-        reservation = _row_to_reservation(input_value["reservation"])
-        if reservation.id not in current["openReservations"]:
+        reservation = reservation_from_wire(input_value["reservation"])
+        held = find_open(_open_reservations(current), reservation)
+        if held is None:
             return None
         stack = _row_to_stack(current)
         usages = _row_to_usage_map(current["usages"])
         state[stack_id] = {
             **current,
-            "usages": _usage_map_to_row(release_stack(stack, usages, reservation)),
-            "openReservations": [
-                item for item in current["openReservations"] if item != reservation.id
-            ],
+            "usages": _usage_map_to_row(release_stack(stack, usages, held)),
+            "openReservations": _without(current["openReservations"], reservation.id),
         }
         return None
 
@@ -192,7 +208,7 @@ def _budget_to_row(budget: Budget) -> dict[str, Any]:
 
 
 def _row_to_budget(row: Any) -> Budget:
-    return Budget(id=row["id"], layer=row["layer"], limits=dict(row["limits"]))
+    return Budget(id=row["id"], layer=row["layer"], limits=whole_units(row["limits"]))
 
 
 def _usage_to_row(usage: Usage) -> dict[str, Any]:
@@ -206,10 +222,10 @@ def _usage_to_row(usage: Usage) -> dict[str, Any]:
 
 def _row_to_usage(row: Any) -> Usage:
     return Usage(
-        cumulative=dict(row["cumulative"]),
-        concurrent=dict(row["concurrent"]),
-        peak=dict(row["peak"]),
-        reserved=dict(row["reserved"]),
+        cumulative=whole_units(row["cumulative"]),
+        concurrent=whole_units(row["concurrent"]),
+        peak=whole_units(row["peak"]),
+        reserved=whole_units(row["reserved"]),
     )
 
 
@@ -225,52 +241,9 @@ def _row_to_stack(row: Any) -> list[Budget]:
     return [_row_to_budget(budget) for budget in deepcopy(row["stack"])]
 
 
-def _spend_request_to_row(req: SpendRequest) -> dict[str, Any]:
-    return {"estimate": dict(req.estimate), "run_id": req.run_id}
+def _open_reservations(current: _StackState) -> list[Reservation]:
+    return [reservation_from_wire(item) for item in current["openReservations"]]
 
 
-def _row_to_spend_request(row: Any) -> SpendRequest:
-    return SpendRequest(estimate=dict(row["estimate"]), run_id=row.get("run_id"))
-
-
-def _reservation_to_row(reservation: Reservation) -> dict[str, Any]:
-    return {"id": reservation.id, "estimate": dict(reservation.estimate)}
-
-
-def _row_to_reservation(row: Any) -> Reservation:
-    return Reservation(id=row["id"], estimate=dict(row["estimate"]))
-
-
-def _decision_to_row(decision: Decision) -> dict[str, Any]:
-    if decision.ok:
-        assert decision.reservation is not None
-        return {"ok": True, "reservation": _reservation_to_row(decision.reservation)}
-    assert decision.breach is not None
-    return {
-        "ok": False,
-        "breach": {
-            "budget_id": decision.breach.budget_id,
-            "layer": decision.breach.layer,
-            "dimension": decision.breach.dimension,
-            "limit": decision.breach.limit,
-            "would_be": decision.breach.would_be,
-        },
-    }
-
-
-def _row_to_decision(row: Any) -> Decision:
-    if row["ok"]:
-        return Decision(ok=True, reservation=_row_to_reservation(row["reservation"]))
-    breach = row["breach"]
-    from .core import Breach
-
-    return Decision(
-        ok=False,
-        breach=Breach(
-            budget_id=breach["budget_id"],
-            layer=breach["layer"],
-            dimension=breach["dimension"],
-            limit=breach["limit"],
-            would_be=breach["would_be"],
-        ),
-    )
+def _without(open_rows: list[Any], reservation_id: str) -> list[Any]:
+    return [item for item in open_rows if reservation_from_wire(item).id != reservation_id]

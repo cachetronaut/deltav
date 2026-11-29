@@ -2,7 +2,10 @@ import {
   type BudgetStack,
   type BudgetStore,
   checkStack,
+  copyReservation,
   type Decision,
+  findOpen,
+  findReplay,
   type Reservation,
   releaseStack,
   reserveStack,
@@ -15,7 +18,7 @@ import {
 interface StackState {
   readonly stack: BudgetStack;
   usages: UsageMap;
-  readonly openReservations: Set<string>;
+  readonly openReservations: Map<string, Reservation>;
 }
 
 export class InMemoryBudgetStore implements BudgetStore {
@@ -27,7 +30,7 @@ export class InMemoryBudgetStore implements BudgetStore {
       this.stacks.set(stackId, {
         stack: [...state.stack],
         usages: state.usages ?? {},
-        openReservations: new Set(),
+        openReservations: new Map(),
       });
     }
   }
@@ -45,10 +48,14 @@ export class InMemoryBudgetStore implements BudgetStore {
   async tryReserve(stackId: string, req: SpendRequest): Promise<Decision> {
     return this.withLock(async () => {
       const state = this.requireStack(stackId);
+      const replay = findReplay(state.openReservations.values(), req);
+      if (replay !== undefined) {
+        return replay;
+      }
       const decision = checkStack(state.stack, state.usages, req);
       if (decision.ok) {
         state.usages = reserveStack(state.stack, state.usages, req);
-        state.openReservations.add(decision.reservation.id);
+        state.openReservations.set(decision.reservation.id, copyReservation(decision.reservation));
       }
       return decision;
     });
@@ -57,10 +64,11 @@ export class InMemoryBudgetStore implements BudgetStore {
   async settle(stackId: string, reservation: Reservation, actual: Spend): Promise<void> {
     await this.withLock(async () => {
       const state = this.requireStack(stackId);
-      if (!state.openReservations.has(reservation.id)) {
+      const held = findOpen(state.openReservations.values(), reservation);
+      if (held === undefined) {
         return;
       }
-      state.usages = settleStack(state.stack, state.usages, reservation, actual);
+      state.usages = settleStack(state.stack, state.usages, held, actual);
       state.openReservations.delete(reservation.id);
     });
   }
@@ -68,10 +76,11 @@ export class InMemoryBudgetStore implements BudgetStore {
   async release(stackId: string, reservation: Reservation): Promise<void> {
     await this.withLock(async () => {
       const state = this.requireStack(stackId);
-      if (!state.openReservations.has(reservation.id)) {
+      const held = findOpen(state.openReservations.values(), reservation);
+      if (held === undefined) {
         return;
       }
-      state.usages = releaseStack(state.stack, state.usages, reservation);
+      state.usages = releaseStack(state.stack, state.usages, held);
       state.openReservations.delete(reservation.id);
     });
   }

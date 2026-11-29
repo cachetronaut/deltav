@@ -1,7 +1,7 @@
 {
   "runId": "run_demo_01",
   "estimate": {
-    "usd": 0.05,
+    "usd_micros": 50000,
     "tokens": 1200
   }
 }

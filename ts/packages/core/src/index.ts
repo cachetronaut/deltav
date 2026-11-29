@@ -2,15 +2,23 @@ export { canonicalize } from './canonical.js';
 export {
   check,
   checkStack,
+  copyReservation,
   emptyUsage,
+  findOpen,
+  findReplay,
   forecast,
+  InvalidSpendRequestError,
   makeReservation,
+  openReservation,
   release,
   releaseStack,
   reserve,
   reserveStack,
   settle,
   settleStack,
+  validateRelease,
+  validateSettlement,
+  validateSpendRequest,
 } from './core.js';
 export { defaultDimensions, dimensionKind } from './dimensions.js';
 export type {
