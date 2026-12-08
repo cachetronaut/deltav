@@ -1,6 +1,6 @@
 [project]
 name = "deltav"
-version = "0.0.0"
+version = "0.0.1"
 description = "DeltaV reservation-based budget enforcement for agent and tool runs."
 readme = "README.md"
 requires-python = ">=3.11"
